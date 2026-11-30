@@ -193,3 +193,27 @@ Tests: 235 pass (`tests/`), 0 sanitizer errors in the full suite.
 
 G16 reader outputs identical on the 57-log corpus after each step; parse time 0.152 s (0.144 s after B-28; +5 %).
 288 tests pass; 0 sanitizer reports in the full suite.
+
+## 11. Targeted G16 reader (B-39, 2026-11-30)
+
+**What:** the log is read once; each link is an offset range in that text (no copy per link, no copy into
+a stream). Each quantity is found with one search over the selected link instead of ~13 searches on every
+line: forward/first for route, charge/multiplicity, basis, convergence warning and point charges;
+backward/last (Boyer-Moore-Horspool on the reversed text) for energy, geometry, dipole, orbitals, date and
+thermochemistry; backward to a block, then every line in it, for excited states and NLO tables; all
+occurrences (forward) for vibrational frequencies. The sub-parsers are unchanged.
+
+**Validation:** 82 links (6 test-set G16 logs, 48 cluster logs, 7 new jobs: opt, TD, opt+TD, NoSymm,
+point charges, UHF opt+freq, HPModes; energy, charge and counterpoise logs) × up to 141 values each
+(every NLO frequency/orientation/unit, every transition, thermochemistry, orbitals, dipole components):
+identical, except 8 values in 2 open-shell links where the old reader dropped a one-line beta occupied
+block (new values match the log). ASan/UBSan: 0 reports.
+
+| Case | Before | After |
+|---|---|---|
+| 78 logs, default options | 0.160 s, 15.4 MB | 0.082 s, 13.6 MB |
+| 78 logs, all options | 0.164 s, 16.0 MB | 0.089 s, 14.3 MB |
+| 64 MB ASEC log | 1.51 s, 204 MB | 0.61 s, 76 MB |
+| same, `cpAsw=True` (750 000 point charges) | 2.07 s, 448 MB | 2.12 s, 321 MB (time in the unchanged point-charge sub-parser, B-50) |
+
+Found on the way: B-49 (`Freq=HPModes` duplicates every frequency), B-50 (point-charge sub-parser).

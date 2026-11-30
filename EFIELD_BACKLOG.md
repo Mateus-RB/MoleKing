@@ -157,3 +157,12 @@ Deferred minor review findings:
 41. `Molecule::getRotationMatrix` (used by `alignMolecule`) divides 0/0 when the principal axis is exactly
     antiparallel to the target axis. Not reproduced in tests (the eigen-solver returned the other sign);
     a robust form is `Eigen::Quaterniond::FromTwoVectors`.
+
+## 11. G16 reader follow-ups (added 2026-11-30)
+
+39. **Done 2026-11-30.** Targeted reader (see `perf_audit/CHANGES_PERFORMANCE.md` §11).
+49. `getVibFrequencies` with `Freq=HPModes` returns every frequency twice (high-precision table
+    `Frequencies ---` and the normal table); `get_qVib` is then wrong. Read only one table.
+50. Point-charge sub-parser (`setChargePoints`, `cpAsw`): 750 000 charges take ~1.5 s and most of the
+    memory on a 64 MB ASEC log; parse with `strtod` and reserve the vector instead of `istringstream`
+    per line.

@@ -164,3 +164,31 @@ Entries are added in order and older entries are not rewritten; follow-ups updat
 **Open issues:**
 - Composite methods (G4, CBS) and MP5 energies are not covered by B-44.
 - Suggested next block: G16 reader fields B-14 to B-20, and targeted reader B-39.
+
+## 2026-11-30 — B-39 targeted G16 reader (experiment, kept)
+
+**Objective:** Make G16LOGfile faster and lighter by searching each quantity once (first or last occurrence) instead of scanning every line for every pattern. Kept only if results are identical and it is faster or lighter (user's condition). Details: perf_audit/CHANGES_PERFORMANCE.md, section 11.
+
+**Scope:** src/outputProcess/G16Process.cpp and G16Process.hpp (detectLink, readLOGFile, setEnergies, constructor); tests/test_g16_reader_jobs.py and 7 small g16 logs (tests/MK_reader_*.log); perf_audit scripts g16_full_snapshot.py, g16_pattern_survey.py and g16_bench*.py.
+
+**Changes:**
+- Log read once; links stored as offset ranges.
+- Grouping, as confirmed by the user:
+  - forward-first: route, charge/multiplicity, basis, convergence warning, point charges;
+  - backward-last: energy, geometry, dipole, orbitals, date, thermochemistry;
+  - backward block, then all lines: excited states, NLO tables;
+  - all occurrences: vibrational frequencies.
+- Sub-parsers unchanged.
+
+**Validation:**
+- 82 links, up to 141 values each, identical to the previous build, except 8 values in 2 open-shell links where the old reader dropped one-line beta blocks (the new values match the log).
+- ASan/UBSan: 0 reports.
+- 298 tests pass.
+- Speed: 78 logs 0.160 s -> 0.082 s; 64 MB log 1.51 s / 204 MB -> 0.61 s / 76 MB.
+
+**Status:** Done, kept, not committed.
+
+**Open issues:**
+- B-49: Freq=HPModes duplicates vibrational frequencies.
+- B-50: point-charge sub-parser slow for 750000 charges.
+- B-14 to B-20: reader fields still on hold.

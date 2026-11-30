@@ -17,6 +17,7 @@
 
 #include <stdio.h>
 #include <string>
+#include <string_view>
 #include <fstream>
 #include "../myMath/Vectors.hpp"
 #include "../myMath/Matrix.hpp"
@@ -118,7 +119,9 @@ private:
     vector <string> vecPolarDip;
     vector <double> vibFrequencies;
     vector <string> vecPolarInp;
-    vector <string> linkStorage;
+    string fileText;                                 // B-39: the whole log, read once
+    vector< pair<size_t, size_t> > linkRanges;       // [start, end) of each link in fileText
+    string_view linkText() const;                    // the selected link
     vector <string> vibFrequenciesStorage;
     vector<string> elstDipoleStorage;
     vector<string> alphaStorage;

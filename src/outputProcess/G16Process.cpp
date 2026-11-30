@@ -13,6 +13,9 @@
 //   Description: ['A python module written in C++ for theoretical chemistry']
 
 #include "G16Process.hpp"
+#include <functional>
+#include <algorithm>
+#include <string_view>
 #include <limits>
 
 //!----------------------- G16LOGfile -----------------------//
@@ -24,17 +27,16 @@ G16LOGfile::G16LOGfile(string filePath, bool polarAsw, bool tdAsw, bool thermoAs
 
     detectLink();
 
-    if (this->linkStorage.size() == 1)
+    if (this->linkRanges.size() == 1)
     {
-       this->logfile.str(this->linkStorage[0]);
        this->selectedLink = 0;
     }
 
-    else if (this->linkStorage.size() > 1)
+    else if (this->linkRanges.size() > 1)
     {
-        if (link > int(this->linkStorage.size()))
+        if (link > int(this->linkRanges.size()))
         {   
-            throw runtime_error("ERROR in G16LOGfile::G16LOGfile(): Invalid log number. The number of link calculation(s) found in the log file is " + to_string(this->linkStorage.size()) + ".");
+            throw runtime_error("ERROR in G16LOGfile::G16LOGfile(): Invalid log number. The number of link calculation(s) found in the log file is " + to_string(this->linkRanges.size()) + ".");
         }
 
         else if (link == 0)
@@ -45,8 +47,7 @@ G16LOGfile::G16LOGfile(string filePath, bool polarAsw, bool tdAsw, bool thermoAs
 
         else if (link == -1)
         {
-            this->logfile.str(this->linkStorage[this->linkStorage.size() - 1]);
-            this->selectedLink = this->linkStorage.size() - 1;
+            this->selectedLink = this->linkRanges.size() - 1;
         }
 
         else if (link < 0 && link != -1)
@@ -56,7 +57,6 @@ G16LOGfile::G16LOGfile(string filePath, bool polarAsw, bool tdAsw, bool thermoAs
 
         else
         {
-            this->logfile.str(this->linkStorage[link - 1]);
             this->selectedLink = link - 1;
         };
     };
@@ -107,51 +107,145 @@ G16LOGfile::G16LOGfile(string filePath, bool polarAsw, bool tdAsw, bool thermoAs
 //!----------------------- Set Functions -----------------------//
 
 
+// ===============================================================================================
+// B-39: targeted reader. The whole log is read once into fileText; each link is a [start, end) range in
+// it. Every quantity is found with one search over the selected link instead of a loop over all lines:
+//   forward, first occurrence : route/method, charge/multiplicity, basis, convergence warning, point charges
+//   backward, last occurrence : SCF energy, geometry, dipole, orbitals, date, thermochemistry lines
+//   backward to a block, then every line in it : excited states (tdAsw), NLO tables (polarAsw)
+//   all occurrences (forward)  : vibrational frequencies (thermoAsw)
+// The sub-parsers (setHOMO, setNLO, setTransitions, ...) receive the same text as before.
+// ===============================================================================================
+
+// Last occurrence of `marker` in `text`, searching from the end (Boyer-Moore-Horspool on the reversed text;
+// std::string::rfind compares at every position and is much slower).
+static size_t findLast(string_view text, string_view marker)
+{
+    if (marker.empty() || marker.size() > text.size())
+    {
+        return string_view::npos;
+    };
+    boyer_moore_horspool_searcher<string_view::const_reverse_iterator> searcher(marker.rbegin(), marker.rend());
+    auto it = search(text.rbegin(), text.rend(), searcher);
+    if (it == text.rend())
+    {
+        return string_view::npos;
+    };
+    return static_cast<size_t>(it.base() - text.begin()) - marker.size();
+}
+
+static size_t lineBegin(string_view text, size_t pos)
+{
+    size_t nl = (pos == 0) ? string_view::npos : text.rfind('\n', pos - 1);
+    return (nl == string_view::npos) ? 0 : nl + 1;
+}
+
+static size_t lineEnd(string_view text, size_t pos)
+{
+    size_t nl = text.find('\n', pos);
+    return (nl == string_view::npos) ? text.size() : nl;
+}
+
+static string lineAt(string_view text, size_t pos)
+{
+    size_t b = lineBegin(text, pos);
+    return string(text.substr(b, lineEnd(text, pos) - b));
+}
+
+// Position of the line after the one containing pos (text.size() at the end).
+static size_t nextLine(string_view text, size_t pos)
+{
+    size_t e = lineEnd(text, pos);
+    return (e < text.size()) ? e + 1 : text.size();
+}
+
+// Lines from `from` (a line start) up to, not including, the first line containing any of `stops`;
+// each line followed by "\n" (as the old getline loops built them).
+static string linesUntil(string_view text, size_t from, const vector<string>& stops)
+{
+    string out;
+    size_t p = from;
+    while (p < text.size())
+    {
+        size_t e = lineEnd(text, p);
+        string_view line = text.substr(p, e - p);
+        for (const string& stop : stops)
+        {
+            if (line.find(stop) != string_view::npos)
+            {
+                return out;
+            };
+        };
+        out.append(line.data(), line.size());
+        out += "\n";
+        p = (e < text.size()) ? e + 1 : text.size();
+    };
+    return out;
+}
+
+// Geometry block text -> the atom lines only (same trimming as before).
+static string trimOrientationBlock(string block)
+{
+    for (int i = 0; i < 4; i++)
+    {
+        block = block.substr(block.find("\n") + 1);
+    };
+    block = block.substr(0, block.rfind("---------------------------------------------------------------------\n"));
+    block = block.substr(0, block.rfind(" ---------------------------------------------------------------------"));
+    block = block.substr(0, block.rfind("\n"));
+    return block;
+}
+
+string_view G16LOGfile::linkText() const
+{
+    const pair<size_t, size_t>& r = this->linkRanges[this->selectedLink];
+    return string_view(this->fileText).substr(r.first, r.second - r.first);
+}
+
 // Function to detect if the log have a link calculation
-
 void G16LOGfile::detectLink()
-{   
-
-    normalT = line.find(" Normal termination of Gaussian");
-    
-    //check if the file exist
-
-    ifstream log_file(this->str_filePath);
-
+{
+    ifstream log_file(this->str_filePath, ios::binary);
     if (!log_file.is_open())
     {
         throw runtime_error("ERROR in G16LOGfile::readLOGFile(): File not found. Please check your file path.");
     };
+    // Read the whole file at once (size known in advance: one allocation, one copy of the text).
+    log_file.seekg(0, ios::end);
+    this->fileText.resize(static_cast<size_t>(log_file.tellg()));
+    log_file.seekg(0, ios::beg);
+    log_file.read(&this->fileText[0], static_cast<streamsize>(this->fileText.size()));
+    log_file.close();
 
-    while (getline(log_file, line))
+    // A link ends with the line containing " Normal termination"; the next one starts on the following line.
+    string_view text(this->fileText);
+    size_t start = 0;
+    for (size_t p = text.find(" Normal termination"); p != string_view::npos; p = text.find(" Normal termination", start))
     {
-        linkStorageSTD += line + "\n";
-        while (getline(log_file, line))
-        {   
-            if (line.find(" Normal termination") != string::npos)
-            {
-                linkStorageSTD += line + "\n";
-                ntFound = true;
-                break;
-            };
-            linkStorageSTD += line + "\n";
-        };
-        this->linkStorage.emplace_back(linkStorageSTD);
-        linkStorageSTD = "";
-    };    
+        size_t end = nextLine(text, p);
+        this->linkRanges.emplace_back(start, end);
+        this->ntFound = true;
+        start = end;
+    };
+    if (start < text.size())
+    {
+        this->linkRanges.emplace_back(start, text.size());
+    };
 
     // Every Gaussian job step starts by running l1.exe: " Initial command:" + " Entering Link 1 = .../l1.exe"
     // for a new job or --Link1-- step, " (Enter .../l1.exe)" + " Link1:  Proceeding to internal job step"
     // for compound jobs such as Opt Freq. Text after the last "Normal termination" with none of these
     // is not a step (e.g. a cluster job script appending "real/user/sys" timings): drop it instead of
     // treating it as an extra link.
-    const string& tail = this->linkStorage.back();
-    if (this->linkStorage.size() > 1
-        && tail.find(" Initial command:") == string::npos
-        && tail.find("l1.exe") == string::npos
-        && tail.find(" Link1:") == string::npos)
+    if (this->linkRanges.size() > 1)
     {
-        this->linkStorage.pop_back();
+        string_view tail = text.substr(this->linkRanges.back().first);
+        if (tail.find(" Initial command:") == string_view::npos
+            && tail.find("l1.exe") == string_view::npos
+            && tail.find(" Link1:") == string_view::npos)
+        {
+            this->linkRanges.pop_back();
+        };
     };
 
     // If ntFound is false, throw an error
@@ -159,381 +253,251 @@ void G16LOGfile::detectLink()
     {
         throw runtime_error("Normal termination of Gaussian not found in the log. Please check your log file.");
     };
-
-    log_file.close();
 }
 
-// Function to read file and extract the information
+// Function to read file and extract the information (targeted searches, see the B-39 note above)
 void G16LOGfile::readLOGFile()
 {
-    while (getline(this->logfile, line))
-    {   
-        // An empty line contains none of the patterns below (B-28: skip it without searching).
-        if (line.empty())
+    string_view text = this->linkText();
+    const size_t npos = string_view::npos;
+
+    // --- forward, first occurrence ------------------------------------------------------------
+    // Method: first route line (" #") whose text contains a known method name (case-insensitive).
+    for (size_t p = text.find(" #"); p != npos && this->method.empty(); p = text.find(" #", p + 1))
+    {
+        string lowerLine = lineAt(text, p);
+        transform(lowerLine.begin(), lowerLine.end(), lowerLine.begin(), [](unsigned char c){ return std::tolower(c); });
+        for (const auto& methodName : this->existentsMethods)
         {
-            continue;
-        };
-
-        // Check if the line contains certain keywords.
-        // B-28: only searches whose result is used; "Standard orientation:" and " Alpha virt. eigenvalues --"
-        // are searched further down (on the line as it is there, after the inner reading loops).
-        scf = line.find("SCF Done:");
-        scfC = line.find("Convergence criterion not met");
-        basis = line.find("Standard basis:");
-        aHomoFinder = line.find(" Alpha  occ. eigenvalues --");
-        bHomoFinder = line.find(" Beta  occ. eigenvalues --");
-        bLumoFinder = line.find(" Beta virt. eigenvalues --");
-        dipoleFinder = line.find(" Tot=");
-        cpFinder = cpAsw ? line.find("Point Charges:") : string::npos;     // only used when cpAsw
-        tdFinder = tdAsw ? line.find("Excited State ") : string::npos;     // only used when tdAsw
-        normalT = line.find(" Normal termination of Gaussian");    
-        routeFinder1 = line.find(" #");   // also covers " #p" and " #P" (both contain " #")
-        
-        // method that will look for the route section, and compare with the existentsMethods vector to extract the method used in the calculation, dont matter if its lowercase, uppercase or mixed. The rout section is specified by a blank space followed by a # symbol, or a blank space followed by a #p symbol.
-        if (routeFinder1 != string::npos)
-        {
-            // case-insensitive search for method names
-            string lowerLine = line;
-            transform(lowerLine.begin(), lowerLine.end(), lowerLine.begin(),
-                      [](unsigned char c){ return std::tolower(c); });
-
-            for (const auto& methodName : this->existentsMethods)
+            string lowerMethod = methodName;
+            transform(lowerMethod.begin(), lowerMethod.end(), lowerMethod.begin(), [](unsigned char c){ return std::tolower(c); });
+            if (lowerLine.find(lowerMethod) != string::npos)
             {
-                string lowerMethod = methodName;
-                transform(lowerMethod.begin(), lowerMethod.end(), lowerMethod.begin(),
-                          [](unsigned char c){ return std::tolower(c); });
-
-                size_t methodPos = lowerLine.find(lowerMethod);
-                if (methodPos != string::npos)
-                {
-                    this->method = methodName;
-                    break;
-                }
-            }
-        };
-        // If the line contains "SCF Done:", extract the SCF value (last one in the link).
-        // Correlated / double-hybrid totals are read afterwards by setEnergies() (bug 2).
-        if (scf != string::npos)
-        {
-            value = line.substr(scf);
-            starterSCF = value.find("=");
-            endSCF = value.find("A.U.");
-            this->scfValue = stod(value.substr(starterSCF + 2, endSCF - starterSCF - 3));
-            this->scfFound = true;
-        };
-
-        // If the line contains "Convergence criterion not met.", set scfConvergence to false
-        if (scfC != string::npos)
-        {
-            this->scfConvergence = false;
-        };
-        // Getting the charge and multiplicity, looking for " Charge =" string
-        // Bug 1: Gaussian echoes " Charge = -1 Multiplicity = 1" (in counterpoise jobs first for the
-        // supermolecule, then per fragment). Only that line starts with " Charge =": a 9-character prefix
-        // check, done only until the first match; the values are read as whole integers (words 3 and 6).
-        if (!this->chargeFound && line.compare(0, 9, " Charge =") == 0)
-        {
-            istringstream words(line);
-            string w0, w1, w3, w4;   // "Charge" "=" ... "Multiplicity" "="
-            words >> w0 >> w1 >> this->charge >> w3 >> w4 >> this->multiplicity;
-            this->chargeFound = true;
-        };
-        // Getting the dipoleValue, looking for " Tot=" string
-        if (dipoleFinder != string::npos)
-        {
-            // only append if "Dipole=" and "NTot=" not in line
-            if ((line.find("Dipole=") == string::npos) && (line.find("NTot=") == string::npos))
-            {
-                this->dipoleStorage.emplace_back(line);
-            };
-        };
-        // Getting HOMO and LUMO lines and appending into a vector; Looking for " Alpha occ. eigenvalues --" string
-        if (aHomoFinder != string::npos)
-        {
-            aHomoStorageSTR += line + "\n";
-            while (getline(this->logfile, line))
-            {   
-                if (line.find(" Alpha virt. eigenvalues --") != string::npos)
-                {
-                    break;
-                };
-                aHomoStorageSTR += line + "\n";
-            };
-            this->aHomoStorage.emplace_back(aHomoStorageSTR);
-            aHomoStorageSTR = "";
-        };
-        if (line.find(" Alpha virt. eigenvalues --") != string::npos) // Debugging :: aLumoFinder not match
-        {
-            aLumoStorageSTR += line + "\n";
-            while (getline(this->logfile, line))
-            {   
-                if (line.find("          Condensed to atoms (all electrons):") != string::npos || line.find("     Molecular Orbital Coefficients:") != string::npos || line.find(" Electronic spatial extent (au):") != string::npos || line.find("  Beta  occ. eigenvalues --") != string::npos)
-                {
-                    bHomoStorageSTR += line + "\n";
-                    break;
-                };
-                aLumoStorageSTR += line + "\n";
-            };
-            this->aLumoStorage.emplace_back(aLumoStorageSTR);
-            aLumoStorageSTR = "";
-        };
-
-        if (bHomoFinder != string::npos)
-        {
-            bHomoStorageSTR += line + "\n";
-            while (getline(this->logfile, line))
-            {   
-                if (line.find(" Beta virt. eigenvalues --") != string::npos)
-                {
-                    bLumoStorageSTR += line + "\n";
-                    break;
-                };
-                bHomoStorageSTR += line + "\n";
-            };
-            this->bHomoStorage.emplace_back(bHomoStorageSTR);
-            bHomoStorageSTR = "";
-        };
-        if (bLumoFinder != string::npos)
-        {
-            bLumoStorageSTR += line + "\n";
-            while (getline(this->logfile, line))
-            {   
-                if (line.find("          Condensed to atoms (all electrons):") != string::npos || line.find("     Molecular Orbital Coefficients:") != string::npos || line.find(" Electronic spatial extent (au):") != string::npos)
-                {
-                    break;
-                };
-                bLumoStorageSTR += line + "\n";
-            };
-            this->bLumoStorage.emplace_back(bLumoStorageSTR);
-            bLumoStorageSTR = "";
-        };
-        
-        // If the line contains "Standard basis:", extract the basis set used
-        if (basis != string::npos)
-        {   
-            this->basisValue = line.substr(basis + 16);
-        };
-        // If the line contains "Normal termination of Gaussian", extract the date and time of the calculation
-        if (normalT != string::npos)
-        {   
-            this->info = line.substr(line.size() - 5);
-            this->info.pop_back(); // this remove the '.' of the string, wich is the last char in the string.            
-        };
-        // If the line contains "Input orientation:", extract the molecule's geometry in Input Orientation
-        //Teste!
-        if (line.find("Input orientation:") != string::npos)
-        {
-            while (getline(this->logfile, line))
-            {
-                if (line.find("Distance matrix (angstroms):") != string::npos || line.find(" Rotational constants (GHZ): ") != string::npos || line.find("Stoichiometry") != string::npos || line.find(" Standard basis:") != string::npos)
-                {
-                    break;
-                };
-                moleculeSTR += line + "\n";
-            };
-            for (int i = 0; i < 4; i++)
-            {
-                moleculeSTR = moleculeSTR.substr(moleculeSTR.find("\n") + 1);
-            };
-            moleculeSTR = moleculeSTR.substr(0, moleculeSTR.rfind("---------------------------------------------------------------------\n"));
-            moleculeSTR = moleculeSTR.substr(0, moleculeSTR.rfind(" ---------------------------------------------------------------------"));
-            moleculeSTR = moleculeSTR.substr(0, moleculeSTR.rfind("\n"));
-            iptStorage.emplace_back(moleculeSTR);
-            moleculeSTR = "";
-        };
-        // If the line contains "Standard orientation:", extract the molecule's geometry in Standard Orientation
-        if (line.find("Standard orientation:") != string::npos)
-        {
-            stdFound = true;   // B-28: set here instead of by a second search at the top of the loop
-            while (getline(this->logfile, line))
-            {
-                if (line.find("Distance matrix (angstroms):") != string::npos || line.find(" Rotational constants (GHZ): ") != string::npos || line.find(" Standard basis:") != string::npos)
-                {
-                    break;
-                };
-                moleculeSTR += line + "\n";
-            };
-            for (int i = 0; i < 4; i++)
-            {
-                moleculeSTR = moleculeSTR.substr(moleculeSTR.find("\n") + 1);
-            };
-            moleculeSTR = moleculeSTR.substr(0, moleculeSTR.rfind("---------------------------------------------------------------------\n"));
-            moleculeSTR = moleculeSTR.substr(0, moleculeSTR.rfind(" ---------------------------------------------------------------------"));
-            moleculeSTR = moleculeSTR.substr(0, moleculeSTR.rfind("\n"));
-            stdStorage.emplace_back(moleculeSTR);
-            moleculeSTR = "";
-        };
-        if (cpAsw)
-        {
-            if (cpFinder != string::npos) // Looking for Point Charges:
-            {
-                //cpSTR += line + "\n";
-                while (getline(this->logfile, line))
-                {
-                    if (line.find(" Pt Chg Charge= ") != string::npos)
-                    {
-                        break;
-                    };
-                    cpSTR += line + "\n";
-                };
-            };
-        };
-
-        // If the line contains "Excited State", extract the TD-DFT information
-        if (tdAsw)
-        {
-            if (tdFinder != string::npos) // Looking for Excited State
-            {
-                // only append if "Dipole=" and "NTot=" not in line
-                if ((line.find("Excited State =") == string::npos) && (line.find("symmetry could not be determined.") == string::npos))
-                {
-                    this->tdStorage.emplace_back(line);
-                };
-            };
-        };
-
-        if (thermoAsw)
-        {
-            if (line.find(" Frequencies --") != string::npos) // Looking for Frequencies --
-            {
-                vibFreqSTR += line + "\n";
-                vibFrequenciesStorage.emplace_back(vibFreqSTR);
-                vibFreqSTR = "";
-            };
-            
-            if (line.find(" Principal axes and moments of inertia in atomic units:") != string::npos)
-            {
-                getline(this->logfile, line);
-                getline(this->logfile, line);
-
-                principalAxisSTR += line + "\n";
-            };
-
-            if (line.find("Sum of electronic and zero-point Energies=") != string::npos)
-            {
-                auto pos = line.find("=") + 1;
-                string zpeString = line.substr(pos);
-                zpeString.erase(0, zpeString.find_first_not_of(" \t"));
-                zpeString.erase(zpeString.find_last_not_of(" \t\r\n") + 1);
-                this->ZPE = stod(zpeString);
-            };
-            
-            if (line.find(" Zero-point vibrational energy") != string::npos)
-            {
-                getline(this->logfile, line);
-                // line ==                                    65.02685 (Kcal/Mol)
-                auto pos = line.find(")") + 1;
-                string zpveString = line.substr(0, pos);
-                zpveString.erase(0, zpveString.find_first_not_of(" \t"));
-                zpveString.erase(zpveString.find_last_not_of(" \t\r\n") + 1);
-                this->ZPVE = stod(zpveString);
-            };
-
-            if (line.find("Rotational symmetry number") != string::npos)
-            {
-                // line ==  Rotational symmetry number  12.
-                // get the last number before the '.'
-                auto pos = line.find_last_of(" ");
-                string sigmaString = line.substr(pos + 1);
-                sigmaString.erase(sigmaString.find_last_not_of(".\t\r\n") + 1);
-                this->sigma_r = stod(sigmaString);
-            };
-
-            if (line.find("Sum of electronic and thermal Enthalpies=") != string::npos)
-            {
-                auto pos = line.find("=") + 1;
-                string enthalpyString = line.substr(pos);
-                enthalpyString.erase(0, enthalpyString.find_first_not_of(" \t"));
-                enthalpyString.erase(enthalpyString.find_last_not_of(" \t\r\n") + 1);
-                this->H = stod(enthalpyString);
-            };
-
-            if (line.find("                     E (Thermal)             CV                S") != string::npos)
-            {
-                getline(this->logfile, line);
-                getline(this->logfile, line);
-                istringstream iss(line);
-                vector<string> results((istream_iterator<string>(iss)), istream_iterator<string>());
-                this->S = stod(results[results.size() - 1]);
-            };
-
-            if (line.find("Sum of electronic and thermal Free Energies=") != string::npos)
-            {
-                this->thermoFound = true;   // bug 6: thermochemistry block present in this link
-                auto pos = line.find("=") + 1;
-                string gibbsString = line.substr(pos);
-                gibbsString.erase(0, gibbsString.find_first_not_of(" \t"));
-                gibbsString.erase(gibbsString.find_last_not_of(" \t\r\n") + 1);
-                this->G = stod(gibbsString);
-            };
-
-            if (line.find(" Electronic      0") != string::npos)
-            {
-                size_t dPos = line.find("D");
-                if (dPos != string::npos)
-                {
-                    line.replace(dPos, 1, "e");
-                };
-                istringstream iss(line);
-                vector<string> results((istream_iterator<string>(iss)), istream_iterator<string>());
-                this->qEle = stod(results[1]);
-            };
-        };
-
-        if (polarAsw)
-        {   
-            if (line.find("Electric dipole moment (input orientation):") != string::npos)
-            {
-                polarSTR += line + "\n";
-                while (getline(this->logfile, line))
-                {
-                    if (line.find(" ----------------------------------------------------------------------") != string::npos)
-                    {
-                        break;
-                    };
-                    polarSTR += line + "\n";
-                };
-                polarStorageInp.emplace_back(polarSTR);
-                polarSTR = "";
-            };
-
-            if (line.find(" Electric dipole moment (dipole orientation):") != string::npos)
-            {
-                this->dipFinder = true;
-                polarSTR += line + "\n";
-                while (getline(this->logfile, line))
-                {
-                    if (line.find(" ----------------------------------------------------------------------") != string::npos)
-                    {
-                        break;
-                    };
-                    polarSTR += line + "\n";
-                };
-                polarStorageDip.emplace_back(polarSTR);
-                polarSTR = "";
+                this->method = methodName;
+                break;
             };
         };
     };
 
-    // Close the file
-    // log_file.close();
+    // Charge and multiplicity: first line starting with " Charge =" (whole system in counterpoise jobs).
+    size_t pc = (text.compare(0, 9, " Charge =") == 0) ? 0 : text.find("\n Charge =");
+    if (pc != npos)
+    {
+        istringstream words(lineAt(text, (pc == 0) ? 0 : pc + 1));
+        string w0, w1, w3, w4;   // "Charge" "=" ... "Multiplicity" "="
+        words >> w0 >> w1 >> this->charge >> w3 >> w4 >> this->multiplicity;
+        this->chargeFound = true;
+    };
 
-    // If stdFound is true, set the molecule string to the last geometry in stdStorage, as default molecule geometry is always be standard orientation if it is available
-    if (stdFound)
+    // Basis: first "Standard basis:" (identical in every occurrence of a link).
+    size_t pb = text.find("Standard basis:");
+    if (pb != npos)
     {
-        this->moleculeSTR = "";
-        this->moleculeSTR = stdStorage[stdStorage.size() - 1];
-    }
-    // No geometry at all in this link: clear error instead of reading an empty list.
-    else if (iptStorage.empty())
+        this->basisValue = string(text.substr(pb + 16, lineEnd(text, pb) - pb - 16));
+    };
+
+    // SCF convergence warning anywhere in the link.
+    if (text.find("Convergence criterion not met") != npos)
     {
-        throw runtime_error("ERROR in G16LOGfile: no molecular geometry (Input or Standard orientation) found in link " + to_string(this->link) + " of " + this->str_filePath + ".");
+        this->scfConvergence = false;
+    };
+
+    // Point charges (cpAsw): lines after the first "Point Charges:" up to " Pt Chg Charge= ".
+    if (this->cpAsw)
+    {
+        size_t pp = text.find("Point Charges:");
+        if (pp != npos)
+        {
+            this->cpSTR = linesUntil(text, nextLine(text, pp), {" Pt Chg Charge= "});
+        };
+    };
+
+    // --- backward, last occurrence ------------------------------------------------------------
+    // SCF energy (correlated totals: setEnergies).
+    size_t ps = findLast(text, "SCF Done:");
+    if (ps != npos)
+    {
+        string value = lineAt(text, ps);
+        value = value.substr(value.find("SCF Done:"));
+        size_t eq = value.find("="), au = value.find("A.U.");
+        this->scfValue = stod(value.substr(eq + 2, au - eq - 3));
+        this->scfFound = true;
+    };
+
+    // Date: last "Normal termination of Gaussian" line (the year, without the final '.').
+    size_t pn = findLast(text, " Normal termination of Gaussian");
+    if (pn != npos)
+    {
+        string ntLine = lineAt(text, pn);
+        this->info = ntLine.substr(ntLine.size() - 5);
+        this->info.pop_back();
+    };
+
+    // Dipole: last " Tot=" line that is not a "Dipole=" / "NTot=" line.
+    for (size_t pd = findLast(text, " Tot="); pd != npos; pd = findLast(text.substr(0, lineBegin(text, pd)), " Tot="))
+    {
+        string dipoleLine = lineAt(text, pd);
+        if (dipoleLine.find("Dipole=") == string::npos && dipoleLine.find("NTot=") == string::npos)
+        {
+            this->dipoleStorage.emplace_back(dipoleLine);
+            break;
+        };
+    };
+
+    // Geometry: last Standard orientation block, otherwise last Input orientation block.
+    size_t pstd = findLast(text, "Standard orientation:");
+    if (pstd != npos)
+    {
+        this->stdFound = true;
+        this->moleculeSTR = trimOrientationBlock(linesUntil(text, nextLine(text, pstd),
+            {"Distance matrix (angstroms):", " Rotational constants (GHZ): ", " Standard basis:"}));
     }
-    // If stdFound is false, set the molecule string to the last geometry in iptStorage
     else
     {
-        this->moleculeSTR = "";
-        this->moleculeSTR = iptStorage[iptStorage.size() - 1];
+        size_t pin = findLast(text, "Input orientation:");
+        if (pin == npos)
+        {
+            throw runtime_error("ERROR in G16LOGfile: no molecular geometry (Input or Standard orientation) found in link " + to_string(this->link) + " of " + this->str_filePath + ".");
+        };
+        this->moleculeSTR = trimOrientationBlock(linesUntil(text, nextLine(text, pin),
+            {"Distance matrix (angstroms):", " Rotational constants (GHZ): ", "Stoichiometry", " Standard basis:"}));
+    };
+
+    // Orbital energies: the last population block. Alpha occupied lines up to the first alpha virtual line,
+    // alpha virtual lines up to the end markers, then (open shell) the beta occupied and virtual lines.
+    size_t pa = findLast(text, " Alpha  occ. eigenvalues --");
+    if (pa != npos)
+    {
+        size_t first = lineBegin(text, pa);   // walk back to the first alpha occupied line of the block
+        while (first > 0)
+        {
+            size_t prev = lineBegin(text, first - 1);
+            if (text.substr(prev, first - prev).find(" Alpha  occ. eigenvalues --") == npos)
+            {
+                break;
+            };
+            first = prev;
+        };
+        const vector<string> blockEnd = {"          Condensed to atoms (all electrons):", "     Molecular Orbital Coefficients:", " Electronic spatial extent (au):"};
+        this->aHomoStorage.emplace_back(linesUntil(text, first, {" Alpha virt. eigenvalues --"}));
+        size_t pav = text.find(" Alpha virt. eigenvalues --", first);
+        if (pav != npos)
+        {
+            vector<string> alphaEnd = blockEnd;
+            alphaEnd.push_back("  Beta  occ. eigenvalues --");
+            this->aLumoStorage.emplace_back(linesUntil(text, lineBegin(text, pav), alphaEnd));
+            // beta block (open shell) starts right where the alpha virtual lines end
+            size_t pbo = lineBegin(text, pav) + this->aLumoStorage.back().size();
+            if (pbo < text.size() && text.substr(pbo, lineEnd(text, pbo) - pbo).find(" Beta  occ. eigenvalues --") != npos)
+            {
+                this->bHomoStorage.emplace_back(linesUntil(text, pbo, {" Beta virt. eigenvalues --"}));
+                size_t pbv = pbo + this->bHomoStorage.back().size();
+                if (pbv < text.size())
+                {
+                    this->bLumoStorage.emplace_back(linesUntil(text, pbv, blockEnd));
+                };
+            };
+        };
+    };
+
+    // --- thermochemistry (thermoAsw) ------------------------------------------------------------
+    if (this->thermoAsw)
+    {
+        // all vibrational frequency lines, in order
+        for (size_t pf = text.find(" Frequencies --"); pf != npos; pf = text.find(" Frequencies --", nextLine(text, pf)))
+        {
+            this->vibFrequenciesStorage.emplace_back(lineAt(text, pf) + "\n");
+        };
+        // principal axes: the eigenvalue line two lines after the first header
+        size_t pax = text.find(" Principal axes and moments of inertia in atomic units:");
+        if (pax != npos)
+        {
+            size_t l2 = nextLine(text, nextLine(text, pax));
+            this->principalAxisSTR = lineAt(text, l2) + "\n";
+        };
+        auto lastNumberAfterEquals = [&](const char* marker, double& target) {
+            size_t p = findLast(text, marker);
+            if (p == npos) return false;
+            string l = lineAt(text, p);
+            string v = l.substr(l.find("=") + 1);
+            v.erase(0, v.find_first_not_of(" \t"));
+            v.erase(v.find_last_not_of(" \t\r\n") + 1);
+            target = stod(v);
+            return true;
+        };
+        lastNumberAfterEquals("Sum of electronic and zero-point Energies=", this->ZPE);
+        lastNumberAfterEquals("Sum of electronic and thermal Enthalpies=", this->H);
+        if (lastNumberAfterEquals("Sum of electronic and thermal Free Energies=", this->G))
+        {
+            this->thermoFound = true;   // bug 6: thermochemistry block present in this link
+        };
+        size_t pz = findLast(text, " Zero-point vibrational energy");
+        if (pz != npos)
+        {
+            string l = lineAt(text, nextLine(text, pz));   // "      65.02685 (Kcal/Mol)"
+            string v = l.substr(0, l.find(")") + 1);
+            v.erase(0, v.find_first_not_of(" \t"));
+            v.erase(v.find_last_not_of(" \t\r\n") + 1);
+            this->ZPVE = stod(v);
+        };
+        size_t psig = findLast(text, "Rotational symmetry number");
+        if (psig != npos)
+        {
+            string l = lineAt(text, psig);
+            string v = l.substr(l.find_last_of(" ") + 1);
+            v.erase(v.find_last_not_of(".\t\r\n") + 1);
+            this->sigma_r = stod(v);
+        };
+        size_t pS = findLast(text, "                     E (Thermal)             CV                S");
+        if (pS != npos)
+        {
+            istringstream iss(lineAt(text, nextLine(text, nextLine(text, pS))));
+            vector<string> results((istream_iterator<string>(iss)), istream_iterator<string>());
+            this->S = stod(results[results.size() - 1]);
+        };
+        size_t pq = findLast(text, " Electronic      0");
+        if (pq != npos)
+        {
+            string l = lineAt(text, pq);
+            size_t dPos = l.find("D");
+            if (dPos != string::npos)
+            {
+                l.replace(dPos, 1, "e");
+            };
+            istringstream iss(l);
+            vector<string> results((istream_iterator<string>(iss)), istream_iterator<string>());
+            this->qEle = stod(results[1]);
+        };
+    };
+
+    // --- blocks: excited states (tdAsw) and NLO tables (polarAsw) ---------------------------------
+    if (this->tdAsw)
+    {
+        // all "Excited State" lines of the last excitation block (one block per optimisation step)
+        size_t pt = findLast(text, "Excitation energies and oscillator strengths:");
+        for (size_t p = text.find("Excited State ", (pt == npos) ? 0 : pt); p != npos; p = text.find("Excited State ", nextLine(text, p)))
+        {
+            string l = lineAt(text, p);
+            if (l.find("Excited State =") == string::npos && l.find("symmetry could not be determined.") == string::npos)
+            {
+                this->tdStorage.emplace_back(l);
+            };
+        };
+    };
+    if (this->polarAsw)
+    {
+        const vector<string> dashes = {" ----------------------------------------------------------------------"};
+        size_t pi = findLast(text, "Electric dipole moment (input orientation):");
+        if (pi != npos)
+        {
+            this->polarStorageInp.emplace_back(lineAt(text, pi) + "\n" + linesUntil(text, nextLine(text, pi), dashes));
+        };
+        size_t pdo = findLast(text, " Electric dipole moment (dipole orientation):");
+        if (pdo != npos)
+        {
+            this->dipFinder = true;
+            this->polarStorageDip.emplace_back(lineAt(text, pdo) + "\n" + linesUntil(text, nextLine(text, pdo), dashes));
+        };
     };
 };
 
@@ -785,31 +749,21 @@ string G16LOGfile::getDate()
 // over the selected link (lastIndexOf), so its last occurrence is found without adding work to the line loop.
 // The printed lines are used, not the archive block (archive entries have no space after '=').
 // Returns NaN when the pattern is not in the link.
-// Last occurrence of `marker`, found with forward find() calls: libstdc++'s find() skips ahead with
-// memchr, while rfind() compares at every position, which made absent patterns slow (measured: 2x parse time).
-static size_t lastIndexOf(const string& text, const string& marker){
-    size_t last = string::npos;
-    for (size_t pos = text.find(marker); pos != string::npos; pos = text.find(marker, pos + 1)){
-        last = pos;
-    };
-    return last;
-}
-
-static double lastValueAfter(const string& text, const string& marker){
-    size_t pos = lastIndexOf(text, marker);
-    if (pos == string::npos){
+static double lastValueAfter(string_view text, string_view marker){
+    size_t pos = findLast(text, marker);   // fast backward search (B-39)
+    if (pos == string_view::npos){
         return numeric_limits<double>::quiet_NaN();
     };
     size_t start = pos + marker.size();
     size_t end = text.find('\n', start);
-    string value = text.substr(start, end - start);
+    string value(text.substr(start, end - start));
     replace(value.begin(), value.end(), 'D', 'E');   // Fortran exponent: -0.75D+02
     return stod(value);
 }
 
 void G16LOGfile::setEnergies()
 {
-    const string& text = this->linkStorage[this->selectedLink];
+    string_view text = this->linkText();
     this->eCCSDT  = lastValueAfter(text, "\n CCSD(T)= ");        // CCSD(T)= -0.75012310140D+02
     this->eQCISDT = lastValueAfter(text, "\n QCISD(T)= ");
     this->eCorr   = lastValueAfter(text, "E(Corr)=");             // converged CCSD / QCISD / CISD total
@@ -818,13 +772,13 @@ void G16LOGfile::setEnergies()
     this->eMP2    = lastValueAfter(text, "EUMP2 =");
     // double hybrid: " E2(B2PLYP) = -0.12D-01 E(B2PLYP) = -0.752D+02" (same line, any functional name)
     this->eDoubleHybrid = numeric_limits<double>::quiet_NaN();
-    size_t e2 = lastIndexOf(text, " E2(");
+    size_t e2 = findLast(text, " E2(");
     if (e2 != string::npos){
         size_t lineEnd = text.find('\n', e2);
         size_t total = text.find(" E(", e2);
         if (total != string::npos && total < lineEnd){
             size_t eq = text.find('=', total);
-            string value = text.substr(eq + 1, lineEnd - eq - 1);
+            string value(text.substr(eq + 1, lineEnd - eq - 1));
             replace(value.begin(), value.end(), 'D', 'E');
             this->eDoubleHybrid = stod(value);
         };
@@ -1714,7 +1668,7 @@ double G16LOGfile::get_qTot(double Temperature)
 
 double G16LOGfile::getLinkSize()
 {
-    return this->linkStorage.size();
+    return this->linkRanges.size();
 };
 
 double G16LOGfile::get_qRot(double Temperature)
@@ -2005,7 +1959,8 @@ G16LOGfile::~G16LOGfile() noexcept
     logfile.clear();
 
     // Clear containers (vectors, maps, etc.)
-    linkStorage.clear();
+    linkRanges.clear();
+    fileText.clear();
     dipoleStorage.clear();
     aHomoStorage.clear();
     aLumoStorage.clear();
