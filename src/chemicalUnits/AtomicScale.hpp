@@ -61,6 +61,10 @@ class Atom{
     int comp(Atom atom);
     void setOPLS(string opls_str);
     string getOPLS();
+    // Placeholder for a label that is not an element (ORCA point charge "Q", dummy "XX",
+    // Psi4 ghost "Gh(H)"): Z = 0, mass 0, radius 0, symbol = the label. Used by the output readers
+    // so atom numbering matches the program's output; Atom("Q", ...) itself still raises.
+    static Atom placeholder(const string& label, double x, double y, double z);
 };
 
 class ChargePoint{

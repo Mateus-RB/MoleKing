@@ -140,7 +140,7 @@ vector < vector <double> >  Matrix::getCofactor(vector< vector <double> > mat, i
 };
 
 double Matrix::element(long i = 1, long j = 1){
-    return matrix[i-1][j-1];
+    return matrix.at(i-1).at(j-1);   // 1-based indices; .at(): IndexError when out of range
 };
 
 void Matrix::print(){
@@ -153,7 +153,7 @@ void Matrix::print(){
 };
 
 vector <double> Matrix::getLine(int i){
-    return this->matrix[i];
+    return this->matrix.at(i);   // .at(): IndexError instead of reading past the end
 };
 
 string Matrix::toStr(){

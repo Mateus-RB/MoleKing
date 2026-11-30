@@ -65,15 +65,15 @@ double ChargePoint::getCharge(){
 };
 
 double ChargePoint::getX(){
-    return this->point.getCoords('c')[0];
+    return this->point.getX();
 };
 
 double ChargePoint::getY(){
-    return this->point.getCoords('c')[1];
+    return this->point.getY();
 };
 
 double ChargePoint::getZ(){
-    return this->point.getCoords('c')[2];
+    return this->point.getZ();
 };
 
 void ChargePoint::setX(double newX){
@@ -150,29 +150,27 @@ string ChargePoint::toStr(){
 /* #########    Atom Class    ######### */
 
 Atom::Atom(int atomicNumber, double x, double y, double z, double charge, bool freezeCode_){
-    PeriodicTable temp;
+    const PeriodicTable& table = PeriodicTable::shared();   // built once, shared by all atoms
     this->atomicNumber = atomicNumber;
-    this->atomicSymbol = temp.getSymbol(this->atomicNumber);
+    this->atomicSymbol = table.getSymbol(this->atomicNumber);   // throws for an unknown number
     this->point = Point(x, y, z, 'c');
     this->charge = charge;
     this->freezeCode = freezeCode_;
-    this->atomicMass = temp.getAtomicMass(this->atomicSymbol);
-    this->atomicRadio = PeriodicTable().getCovalentRadii(this->atomicSymbol);
+    this->atomicMass = table.getAtomicMass(this->atomicSymbol);
+    this->atomicRadio = table.getCovalentRadii(this->atomicSymbol);
     this->opls = "None";
 };
 
 Atom::Atom(string atomicSymbol, double x, double y, double z, double charge, bool freezeCode_){
-    PeriodicTable temp;
-    string symbol(atomicSymbol);
-    this->atomicSymbol = symbol;
-    this->atomicNumber = temp.getAtomicNumber(atomicSymbol);
+    const PeriodicTable& table = PeriodicTable::shared();   // built once, shared by all atoms
+    this->atomicNumber = table.getAtomicNumber(atomicSymbol);   // throws for an unknown symbol
+    this->atomicSymbol = table.canonicalSymbol(atomicSymbol);   // "BR" -> "Br"
     this->point = Point(x, y, z, 'c');
     this->charge = charge;
     this->freezeCode = freezeCode_;
-    this->atomicMass = temp.getAtomicMass(this->atomicSymbol);
-    this->atomicRadio = PeriodicTable().getCovalentRadii(this->atomicSymbol);
+    this->atomicMass = table.getAtomicMass(this->atomicSymbol);
+    this->atomicRadio = table.getCovalentRadii(this->atomicSymbol);
     this->opls = "None";
-
 };
 
 double Atom::getAtomicMass(){
@@ -196,15 +194,15 @@ int Atom::getAtomicNumber(){
 };
 
 double Atom::getX(){
-    return this->point.getCoords('c')[0];
+    return this->point.getX();
 };
 
 double Atom::getY(){
-    return this->point.getCoords('c')[1];
+    return this->point.getY();
 };
 
 double Atom::getZ(){
-    return this->point.getCoords('c')[2];
+    return this->point.getZ();
 };
 
 double Atom::getAtomicCharge(){
@@ -217,6 +215,14 @@ void Atom::setX(double newX){
 
 void Atom::setOPLS(string opls_str){
     this->opls = opls_str;
+};
+
+Atom Atom::placeholder(const string& label, double x, double y, double z){
+    Atom atom(0, x, y, z);          // table entry with Z = 0
+    atom.atomicSymbol = label;
+    atom.atomicMass = 0.0;
+    atom.atomicRadio = 0.0;
+    return atom;
 };
 
 string Atom::getOPLS(){

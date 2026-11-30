@@ -1,0 +1,41 @@
+PeriodicTable                    OK
+Atom                             OK
+ChargePoint                      OK
+Molecule all                     OK
+torsion                          OK
+SupraMolecule all                PyError SUMMARY: AddressSanitizer: 217386 byte(s) leaked in 4432 allocation(s).
+Point/Spherical/Vector/Matrix    OK
+PovRay                           OK
+G16 test1                        OK
+G16 polar                        OK
+G16 thermo                       OK
+G16 links                        OK
+G16 td (no TD data)              PyError SUMMARY: AddressSanitizer: 216378 byte(s) leaked in 4413 allocation(s).
+Psi4                             OK
+edge: str(empty Molecule)        ASAN SEGV
+edge: getMassCenter(empty)       OK
+edge: alignMolecule(empty)       OK
+edge: m[10] on 3 atoms           ASAN heap-buffer-overflow
+edge: m[-1]                      ASAN heap-buffer-overflow
+edge: getAtom(0)                 PyError SUMMARY: AddressSanitizer: 216274 byte(s) leaked in 4411 allocation(s).
+edge: bondLength out of range    ASAN heap-buffer-overflow
+edge: removeAtom(10)             OK
+edge: RMSD different sizes       ASAN heap-buffer-overflow
+edge: moveTail(10)               PyError SUMMARY: AddressSanitizer: 216275 byte(s) leaked in 4411 allocation(s).
+edge: alignBond out of range     ASAN heap-buffer-overflow
+edge: toGJF zmatrix 1 atom       OK
+edge: toGJF zmatrix empty        ASAN SEGV
+edge: unknown element 'Xx'       OK
+edge: Atom(200,...)              OK
+edge: Point.setCoord('q')        EXIT 1 
+edge: Vector3D zero normalize    OK
+edge: Matrix elem out of range   ASAN heap-buffer-overflow
+edge: Matrix row out of range    ASAN heap-buffer-overflow
+edge: Supra getMolecule(5)       ASAN heap-buffer-overflow
+edge: Supra empty massCenter     OK
+edge: G16 missing file           PyError SUMMARY: AddressSanitizer: 216277 byte(s) leaked in 4411 allocation(s).
+edge: G16 getHOMO(-99)           PyError SUMMARY: AddressSanitizer: 216325 byte(s) leaked in 4412 allocation(s).
+edge: getitem ref after addAtom  ASAN heap-use-after-free
+edge: iterator after addAtom     ASAN heap-use-after-free
+edge: PovRay empty               OK
+edge: normChargePoints(0)        OK

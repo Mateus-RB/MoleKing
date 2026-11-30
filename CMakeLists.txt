@@ -92,6 +92,7 @@ add_library(myMath STATIC
   "${MOLEKING_SRC_DIR}/myMath/MassCenter.cpp"
   "${MOLEKING_SRC_DIR}/myMath/Matrix.cpp"
   "${MOLEKING_SRC_DIR}/myMath/Vectors.cpp"
+  "${MOLEKING_SRC_DIR}/myMath/Frame.cpp"
 )
 target_include_directories(myMath PUBLIC ${MOLEKING_INTERFACE_INCLUDE_DIRS})
 moleking_apply_warnings(myMath)

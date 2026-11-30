@@ -1,0 +1,41 @@
+PeriodicTable                    OK
+Atom                             OK
+ChargePoint                      OK
+Molecule all                     OK
+torsion                          OK
+SupraMolecule all                OK
+Point/Spherical/Vector/Matrix    OK
+PovRay                           OK
+G16 test1                        OK
+G16 polar                        OK
+G16 thermo                       OK
+G16 links                        OK
+G16 td (no TD data)              PyError RuntimeError: ERROR in G16LOGfile::getTransitions(): No transitions found in the
+Psi4                             OK
+edge: str(empty Molecule)        OK
+edge: getMassCenter(empty)       OK
+edge: alignMolecule(empty)       OK
+edge: m[10] on 3 atoms           PyError IndexError: Atom index out of range (molecule has 3 atoms).
+edge: m[-1]                      OK
+edge: getAtom(0)                 PyError IndexError: vector::_M_range_check: __n (which is 18446744073709551615) >= this-
+edge: bondLength out of range    PyError IndexError: vector::_M_range_check: __n (which is 7) >= this->size() (which is 3
+edge: removeAtom(10)             PyError IndexError: removeAtom: atom 10 is outside the molecule (3 atoms).
+edge: RMSD different sizes       PyError ValueError: RMSD: the molecules have different numbers of atoms (1 and 3).
+edge: moveTail(10)               PyError IndexError: vector::_M_range_check: __n (which is 10) >= this->size() (which is 
+edge: alignBond out of range     PyError IndexError: vector::_M_range_check: __n (which is 9) >= this->size() (which is 3
+edge: toGJF zmatrix 1 atom       OK
+edge: toGJF zmatrix empty        OK
+edge: unknown element 'Xx'       PyError ValueError: Unknown element symbol 'Xx'.
+edge: Atom(200,...)              PyError ValueError: Unknown atomic number 200.
+edge: Point.setCoord('q')        PyError ValueError: Unknown coordinate name 'q'. Use x, y, z, r, t or p.
+edge: Vector3D zero normalize    OK
+edge: Matrix elem out of range   PyError IndexError: vector::_M_range_check: __n (which is 4) >= this->size() (which is 2
+edge: Matrix row out of range    PyError IndexError: vector::_M_range_check: __n (which is 7) >= this->size() (which is 2
+edge: Supra getMolecule(5)       PyError IndexError: vector::_M_range_check: __n (which is 5) >= this->size() (which is 1
+edge: Supra empty massCenter     OK
+edge: G16 missing file           PyError RuntimeError: ERROR in G16LOGfile::readLOGFile(): File not found. Please check y
+edge: G16 getHOMO(-99)           PyError IndexError: ERROR in G16LOGfile::getHOMO(): Index out of range. Index greather t
+edge: getitem ref after addAtom  OK
+edge: iterator after addAtom     OK
+edge: PovRay empty               OK
+edge: normChargePoints(0)        OK

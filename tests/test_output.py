@@ -248,5 +248,5 @@ class TestPSI4Output():
 
     def test_psi4_geo(self):
         file = Psi4OUTfile(os.path.join(self.home_path,'MK_Test.out'))
-        assert file.getMolecule().__str__() == 'Molecule BR_{4}O_{2}N_{2}C_{44}H_{30}, with charge 0 and multiplicity 1'
+        assert file.getMolecule().__str__() == 'Molecule Br_{4}O_{2}N_{2}C_{44}H_{30}, with charge 0 and multiplicity 1'
         assert file.getCharge() == 0

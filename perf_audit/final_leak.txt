@@ -1,0 +1,29 @@
+MoleKing from: /home/lmsc/micromamba/envs/mk-dev/lib/python3.12/site-packages/MoleKing.cpython-312-x86_64-linux-gnu.so
+Molecule.addAtom (build)                0.0 bytes/call
+Atom(symbol) x N                        0.0 bytes/call
+iterate + getX/Y/Z                      0.0 bytes/call
+__getitem__ x N                         0.0 bytes/call
+getMassCenter                           0.0 bytes/call
+moveMassCenter                          0.0 bytes/call
+translation                             0.0 bytes/call
+spinMolecule(axis)                      4.1 bytes/call
+alignMolecule                           0.0 bytes/call
+alignBond                               0.0 bytes/call
+alignFrame                              0.0 bytes/call
+getMM                                   0.0 bytes/call
+getMolecule (strings)                   0.0 bytes/call
+__str__                                 0.0 bytes/call
+copy                                    0.0 bytes/call
+== (self)                               0.0 bytes/call
+RMSD(self copy)                         0.0 bytes/call
+getIRCBonds (water box)                 0.0 bytes/call
+getIRCDihedrals (alkane)                0.0 bytes/call
+bondLength x N                          0.0 bytes/call
+toXYZ                                   0.0 bytes/call
+toGJF cartesian                         0.0 bytes/call
+toGJF zmatrix (alkane)                  0.0 bytes/call
+removeElement('H')                      0.0 bytes/call
+PovRay                                  0.0 bytes/call
+G16LOGfile MK_test1.log                  0.0 bytes/call
+G16LOGfile MK_polar.log               1078.6 bytes/call
+G16LOGfile MK_Thermo.log                 0.0 bytes/call

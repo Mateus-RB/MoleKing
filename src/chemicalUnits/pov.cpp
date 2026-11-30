@@ -17,7 +17,6 @@
 
 PovRay::PovRay(const Molecule& mol) : mol(mol) {
     this->mol = mol;
-    this->PT = PeriodicTable(); 
     getLookAtPos();
     atomFarFromCM();
     buildFile();

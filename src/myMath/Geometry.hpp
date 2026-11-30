@@ -28,7 +28,8 @@ using namespace std;
 
 class Point{
     private:
-    double radius, tetha, phi, x, y, z;
+    // Only Cartesian coordinates are stored (Angstrom); spherical ones are computed when asked for.
+    double x = 0.0, y = 0.0, z = 0.0;
 
     public:
     Point(double coord1, double coord2, double coord3, char typeCoord = 'c');
@@ -42,6 +43,10 @@ class Point{
     void translation(Vector3D traslationVector);
     void rotationVector(double angle, Vector3D unitVector);
     string toStr(char spaceType = 'c');
+    // Direct access without building a vector (used by Atom::getX/getY/getZ).
+    double getX() const { return x; }
+    double getY() const { return y; }
+    double getZ() const { return z; }
 };
 
 class SphericalCoords{

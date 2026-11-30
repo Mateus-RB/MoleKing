@@ -255,7 +255,16 @@ void ORCALOGfile::setMolecule()
     {   
         istringstream iss(line);
         vector<string> results((istream_iterator<string>(iss)), istream_iterator<string>());
-        this->mol.addAtom(results[0], stod(results[1]), stod(results[2]), stod(results[3]));  
+        // Labels that are not elements (ghost / dummy / point charge) become placeholder atoms.
+        double x = stod(results[1]), y = stod(results[2]), z = stod(results[3]);
+        try
+        {
+            this->mol.addAtom(results[0], x, y, z);
+        }
+        catch (const invalid_argument&)
+        {
+            this->mol.addAtom(Atom::placeholder(results[0], x, y, z));
+        };
         i++;
     };
     // If the molecule object has no atoms, throw an error

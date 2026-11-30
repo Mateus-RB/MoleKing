@@ -32,12 +32,12 @@ void SupraMolecule::addMolecule(Molecule molecule){
 };
 
 void SupraMolecule::addAtomToMolecule(int molNumber, Atom atom){
-    this->supraMolecule[molNumber].addAtom(atom);
+    this->supraMolecule.at(molNumber).addAtom(atom);   // .at(): IndexError when out of range
     this->setCharge();
 };
 
 void SupraMolecule::addAtomToMolecule(int molNumber, string atomSymbol, double xPos, double yPos, double zPos){
-    this->supraMolecule[molNumber].addAtom(atomSymbol, xPos, yPos, zPos);
+    this->supraMolecule.at(molNumber).addAtom(atomSymbol, xPos, yPos, zPos);
     this->setCharge();
 };
 
@@ -55,7 +55,7 @@ string SupraMolecule::toStr(){
 }
 
 Molecule SupraMolecule::getMolecule(int numberMolecule){
-    return this->supraMolecule[numberMolecule];
+    return this->supraMolecule.at(numberMolecule);   // .at(): IndexError instead of reading past the end
 };
 
 void SupraMolecule::setMultiplicity(int multiplicity){
@@ -200,7 +200,7 @@ vector <VectorsInt> SupraMolecule::getIRCDihedrals(){
 };
 
 void SupraMolecule::removeAtom(int molNumber, int atomNumber){
-    this->supraMolecule[molNumber].removeAtom(atomNumber);
+    this->supraMolecule.at(molNumber).removeAtom(atomNumber);
 };
 
 void SupraMolecule::removeAtom(Atom atom){
@@ -210,7 +210,7 @@ void SupraMolecule::removeAtom(Atom atom){
 };
 
 void SupraMolecule::removeElement(int molNumber, string element){
-    this->supraMolecule[molNumber].removeElement(element);
+    this->supraMolecule.at(molNumber).removeElement(element);
 };
 
 void SupraMolecule::removeElement(string element){
@@ -221,6 +221,9 @@ void SupraMolecule::removeElement(string element){
 
 
 void SupraMolecule::removeMolecule(int molNumber){
+    if (molNumber < 0 || molNumber >= (int) this->supraMolecule.size()){
+        throw out_of_range("removeMolecule: molecule " + to_string(molNumber) + " is outside the supramolecule (" + to_string(this->supraMolecule.size()) + " molecules).");
+    };
     this->supraMolecule.erase(this->supraMolecule.begin()+molNumber);
 };
 

@@ -1,0 +1,2389 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 3ab09a1..afc51a8 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -92,6 +92,7 @@ add_library(myMath STATIC
+   "${MOLEKING_SRC_DIR}/myMath/MassCenter.cpp"
+   "${MOLEKING_SRC_DIR}/myMath/Matrix.cpp"
+   "${MOLEKING_SRC_DIR}/myMath/Vectors.cpp"
++  "${MOLEKING_SRC_DIR}/myMath/Frame.cpp"
+ )
+ target_include_directories(myMath PUBLIC ${MOLEKING_INTERFACE_INCLUDE_DIRS})
+ moleking_apply_warnings(myMath)
+diff --git a/src/chemicalUnits/AtomicScale.cpp b/src/chemicalUnits/AtomicScale.cpp
+index 2ee2ed3..46d9838 100755
+--- a/src/chemicalUnits/AtomicScale.cpp
++++ b/src/chemicalUnits/AtomicScale.cpp
+@@ -65,15 +65,15 @@ double ChargePoint::getCharge(){
+ };
+ 
+ double ChargePoint::getX(){
+-    return this->point.getCoords('c')[0];
++    return this->point.getX();
+ };
+ 
+ double ChargePoint::getY(){
+-    return this->point.getCoords('c')[1];
++    return this->point.getY();
+ };
+ 
+ double ChargePoint::getZ(){
+-    return this->point.getCoords('c')[2];
++    return this->point.getZ();
+ };
+ 
+ void ChargePoint::setX(double newX){
+@@ -150,29 +150,27 @@ string ChargePoint::toStr(){
+ /* #########    Atom Class    ######### */
+ 
+ Atom::Atom(int atomicNumber, double x, double y, double z, double charge, bool freezeCode_){
+-    PeriodicTable temp;
++    const PeriodicTable& table = PeriodicTable::shared();   // built once, shared by all atoms
+     this->atomicNumber = atomicNumber;
+-    this->atomicSymbol = temp.getSymbol(this->atomicNumber);
++    this->atomicSymbol = table.getSymbol(this->atomicNumber);   // throws for an unknown number
+     this->point = Point(x, y, z, 'c');
+     this->charge = charge;
+     this->freezeCode = freezeCode_;
+-    this->atomicMass = temp.getAtomicMass(this->atomicSymbol);
+-    this->atomicRadio = PeriodicTable().getCovalentRadii(this->atomicSymbol);
++    this->atomicMass = table.getAtomicMass(this->atomicSymbol);
++    this->atomicRadio = table.getCovalentRadii(this->atomicSymbol);
+     this->opls = "None";
+ };
+ 
+ Atom::Atom(string atomicSymbol, double x, double y, double z, double charge, bool freezeCode_){
+-    PeriodicTable temp;
+-    string symbol(atomicSymbol);
+-    this->atomicSymbol = symbol;
+-    this->atomicNumber = temp.getAtomicNumber(atomicSymbol);
++    const PeriodicTable& table = PeriodicTable::shared();   // built once, shared by all atoms
++    this->atomicNumber = table.getAtomicNumber(atomicSymbol);   // throws for an unknown symbol
++    this->atomicSymbol = PeriodicTable::normalizeSymbol(atomicSymbol);   // "BR" -> "Br"
+     this->point = Point(x, y, z, 'c');
+     this->charge = charge;
+     this->freezeCode = freezeCode_;
+-    this->atomicMass = temp.getAtomicMass(this->atomicSymbol);
+-    this->atomicRadio = PeriodicTable().getCovalentRadii(this->atomicSymbol);
++    this->atomicMass = table.getAtomicMass(this->atomicSymbol);
++    this->atomicRadio = table.getCovalentRadii(this->atomicSymbol);
+     this->opls = "None";
+-
+ };
+ 
+ double Atom::getAtomicMass(){
+@@ -196,15 +194,15 @@ int Atom::getAtomicNumber(){
+ };
+ 
+ double Atom::getX(){
+-    return this->point.getCoords('c')[0];
++    return this->point.getX();
+ };
+ 
+ double Atom::getY(){
+-    return this->point.getCoords('c')[1];
++    return this->point.getY();
+ };
+ 
+ double Atom::getZ(){
+-    return this->point.getCoords('c')[2];
++    return this->point.getZ();
+ };
+ 
+ double Atom::getAtomicCharge(){
+diff --git a/src/chemicalUnits/Molecule.cpp b/src/chemicalUnits/Molecule.cpp
+index c0898c3..4d30366 100755
+--- a/src/chemicalUnits/Molecule.cpp
++++ b/src/chemicalUnits/Molecule.cpp
+@@ -16,7 +16,7 @@
+ 
+ 
+ double Molecule::angleToSpinInAref(int ref, char axisName){
+-    vector <double> cart = this->molecule[ref].getPos();
++    vector <double> cart = this->molecule[ref]->getPos();
+     if (axisName == 'x'){
+         Point victor = Point(cart[0], cart[1], cart[2], 'c');
+         Point victorDoidera = Point(cart[0], cart[1], cart[2], 'c');
+@@ -67,50 +67,52 @@ double Molecule::angleToSpinInAref(int ref, char axisName){
+ };
+ 
+ void Molecule::getBonds(){
+-    string symbol1, symbol2;
+-    for (int i = 0 ; i < (int) this->molecule.size(); i++){
+-        for (int j = i; j < (int) this->molecule.size(); j++){
+-            double length = this->bondLength(i, j);
+-            symbol1 = this->molecule[i].getAtomicSymbol();
+-            symbol2 = this->molecule[j].getAtomicSymbol();
+-            PeriodicTable table = PeriodicTable();
+-            double radii = this->VDWRatio * (table.getCovalentRadii(symbol1) + table.getCovalentRadii(symbol2));
+-            if (length <= radii){
+-                if (i != j){
+-                    StraightSegment bond = StraightSegment(this->molecule[i].getPoint(), this->molecule[j].getPoint());
+-                    this->bonds.push_back(pair < vector <int> , StraightSegment > {vector <int> {i,j}, bond});
+-                };
++    // Atoms i and j are bonded when distance <= VDWRatio * (r_i + r_j).
++    // Coordinates and scaled radii are copied once into plain arrays, and squared
++    // distances are compared with squared cut-offs (no sqrt, no copies inside the pair loop).
++    const PeriodicTable& table = PeriodicTable::shared();
++    int n = (int) this->molecule.size();
++    vector<double> x(n), y(n), z(n), r(n);
++    for (int i = 0; i < n; i++){
++        x[i] = this->molecule[i]->getX();
++        y[i] = this->molecule[i]->getY();
++        z[i] = this->molecule[i]->getZ();
++        r[i] = this->VDWRatio * table.getCovalentRadii(this->molecule[i]->getAtomicSymbol());
++    };
++    for (int i = 0; i < n; i++){
++        for (int j = i + 1; j < n; j++){
++            double dx = x[i] - x[j], dy = y[i] - y[j], dz = z[i] - z[j];
++            double cutoff = r[i] + r[j];
++            if (dx*dx + dy*dy + dz*dz <= cutoff*cutoff){
++                this->bonds.push_back(vector <int> {i, j});
+             };
+         };
+     };
+ };
+ 
+ void Molecule::getAngles(){
++    // Two bonds sharing one atom define an angle; the shared atom is in the middle.
+     for (int i = 0; i < (int) bonds.size(); i++){
+-        int atom1 = this->bonds[i].first[0];
+-        int atom2 = this->bonds[i].first[1];
++        int atom1 = this->bonds[i][0];
++        int atom2 = this->bonds[i][1];
+         for (int j = i; j < (int) this->bonds.size(); j++){
+-            int atom3 = this->bonds[j].first[0];
+-            int atom4 = this->bonds[j].first[1];
++            int atom3 = this->bonds[j][0];
++            int atom4 = this->bonds[j][1];
+             if (atom1 == atom3){
+                 if (atom2 != atom4){
+-                    Angle angle = Angle(this->molecule[atom2].getPoint(), this->molecule[atom1].getPoint(), this->molecule[atom4].getPoint());
+-                    this->angles.push_back(pair < vector <int>, Angle > {vector <int> {atom2, atom1, atom4}, angle});
++                    this->angles.push_back(vector <int> {atom2, atom1, atom4});
+                 };
+             } else if (atom1 == atom4){
+                 if (atom2 != atom3){
+-                    Angle angle = Angle(this->molecule[atom2].getPoint(), this->molecule[atom1].getPoint(), this->molecule[atom3].getPoint());
+-                    this->angles.push_back(pair < vector <int>, Angle > {vector <int> {atom2, atom1, atom3}, angle});
++                    this->angles.push_back(vector <int> {atom2, atom1, atom3});
+                 };
+             } else if (atom2 == atom3){
+                 if (atom1 != atom4){
+-                    Angle angle = Angle(this->molecule[atom1].getPoint(), this->molecule[atom2].getPoint(), this->molecule[atom4].getPoint());
+-                    this->angles.push_back(pair < vector <int>, Angle > {vector <int> {atom1, atom2, atom4}, angle});
++                    this->angles.push_back(vector <int> {atom1, atom2, atom4});
+                 };
+             } else if (atom2 == atom4){
+                 if (atom1 != atom3){
+-                    Angle angle = Angle(this->molecule[atom1].getPoint(), this->molecule[atom2].getPoint(), this->molecule[atom3].getPoint());
+-                    this->angles.push_back(pair < vector <int>, Angle > {vector <int> {atom1, atom2, atom3}, angle});
++                    this->angles.push_back(vector <int> {atom1, atom2, atom3});
+                 };
+             };
+         };
+@@ -118,31 +120,28 @@ void Molecule::getAngles(){
+ };
+ 
+ vector <Atom> Molecule::getMoleculeVector(){
+-    return this->molecule;
++    return this->moleculeList();   // copies of the atoms
+ };
+ 
+ void Molecule::getDihedrals(){
++    // Two angles sharing a bond (different central atoms) define a dihedral.
+     for (int i = 0; i < (int) this->angles.size(); i++){
+-        int atom1 = this->angles[i].first[0];
+-        int atom2 = this->angles[i].first[1];
+-        int atom3 = this->angles[i].first[2];
++        int atom1 = this->angles[i][0];
++        int atom2 = this->angles[i][1];
++        int atom3 = this->angles[i][2];
+         for (int j = i; j < (int) this->angles.size(); j++){
+-            int atom4 = this->angles[j].first[0];
+-            int atom5 = this->angles[j].first[1];
+-            int atom6 = this->angles[j].first[2];
++            int atom4 = this->angles[j][0];
++            int atom5 = this->angles[j][1];
++            int atom6 = this->angles[j][2];
+             if (atom2 != atom5){
+                 if (atom2 == atom4 && atom5 == atom3){
+-                    Torsion dihedral = Torsion(this->molecule[atom1].getPoint(), this->molecule[atom2].getPoint(), this->molecule[atom3].getPoint(), this->molecule[atom6].getPoint());
+-                    dihedrals.push_back(pair < vector <int>, Torsion > {vector <int> {atom1, atom2, atom3, atom6}, dihedral});
++                    dihedrals.push_back(vector <int> {atom1, atom2, atom3, atom6});
+                 } else if (atom2 == atom4 && atom5 == atom1){
+-                    Torsion dihedral = Torsion(this->molecule[atom3].getPoint(), this->molecule[atom2].getPoint(), this->molecule[atom1].getPoint(), this->molecule[atom6].getPoint());
+-                    dihedrals.push_back(pair < vector <int>, Torsion > {vector <int> {atom3, atom2, atom1, atom6}, dihedral});
++                    dihedrals.push_back(vector <int> {atom3, atom2, atom1, atom6});
+                 } else if (atom2 == atom6 && atom5 == atom3){
+-                    Torsion dihedral = Torsion(this->molecule[atom1].getPoint(), this->molecule[atom2].getPoint(), this->molecule[atom3].getPoint(), this->molecule[atom4].getPoint());
+-                    dihedrals.push_back(pair < vector <int>, Torsion > {vector <int> {atom1, atom2, atom3, atom4}, dihedral});
++                    dihedrals.push_back(vector <int> {atom1, atom2, atom3, atom4});
+                 } else if (atom2 == atom6 && atom5 == atom1){
+-                    Torsion dihedral = Torsion(this->molecule[atom3].getPoint(), this->molecule[atom2].getPoint(), this->molecule[atom1].getPoint(), this->molecule[atom4].getPoint());
+-                    dihedrals.push_back(pair < vector <int>, Torsion > {vector <int> {atom3, atom2, atom1, atom4}, dihedral});
++                    dihedrals.push_back(vector <int> {atom3, atom2, atom1, atom4});
+                 };
+             };
+         };
+@@ -171,6 +170,33 @@ Molecule::Molecule(){
+     this->charge = 0;
+ };
+ 
++Molecule::Molecule(const Molecule& other)
++    : VDWRatio(other.VDWRatio), chargePoint(other.chargePoint), bonds(other.bonds), angles(other.angles),
++      dihedrals(other.dihedrals), multiplicity(other.multiplicity), charge(other.charge), zmatrix(other.zmatrix){
++    // Deep copy: new Atom objects with the same values, so editing the copy never touches the original.
++    for (const auto& atom : other.molecule){
++        this->molecule.push_back(make_shared<Atom>(*atom));
++    };
++};
++
++Molecule& Molecule::operator=(const Molecule& other){
++    if (this != &other){
++        this->VDWRatio = other.VDWRatio;
++        this->chargePoint = other.chargePoint;
++        this->bonds = other.bonds;
++        this->angles = other.angles;
++        this->dihedrals = other.dihedrals;
++        this->multiplicity = other.multiplicity;
++        this->charge = other.charge;
++        this->zmatrix = other.zmatrix;
++        this->molecule.clear();
++        for (const auto& atom : other.molecule){
++            this->molecule.push_back(make_shared<Atom>(*atom));   // deep copy of each atom
++        };
++    };
++    return *this;
++};
++
+ Molecule::~Molecule(){
+     molecule.clear();
+     chargePoint.clear();
+@@ -184,6 +210,10 @@ Molecule::~Molecule(){
+ double Molecule::RMSD(Molecule MOL2)
+ {   
+ 
++    if (this->molecule.size() != MOL2.molecule.size()){
++        throw invalid_argument("RMSD: the molecules have different numbers of atoms (" + to_string(this->molecule.size()) + " and " + to_string(MOL2.molecule.size()) + ").");
++    };
++
+     //move both mass centers to the origin
+ 
+     this->moveMassCenter(0.0, 0.0, 0.0);
+@@ -192,9 +222,9 @@ double Molecule::RMSD(Molecule MOL2)
+     double rmsd = 0.0;
+     for (int i = 0; i < (int) this->molecule.size(); i++)
+     {
+-        rmsd += pow(this->molecule[i].getPos()[0] - MOL2.getAtomObj(i).getPos()[0], 2);
+-        rmsd += pow(this->molecule[i].getPos()[1] - MOL2.getAtomObj(i).getPos()[1], 2);
+-        rmsd += pow(this->molecule[i].getPos()[2] - MOL2.getAtomObj(i).getPos()[2], 2);
++        rmsd += pow(this->molecule[i]->getPos()[0] - MOL2.getAtomObj(i).getPos()[0], 2);
++        rmsd += pow(this->molecule[i]->getPos()[1] - MOL2.getAtomObj(i).getPos()[1], 2);
++        rmsd += pow(this->molecule[i]->getPos()[2] - MOL2.getAtomObj(i).getPos()[2], 2);
+     }
+     return sqrt(rmsd / this->molecule.size());
+ }
+@@ -209,22 +239,20 @@ void Molecule::addChargePoints(ChargePoint cp){
+ };
+ 
+ void Molecule::addAtom(string atomSymbol, double xPos, double yPos, double zPos, double atomicCharge, bool freezeCode_){
+-    Atom atom(atomSymbol, xPos, yPos, zPos, atomicCharge, freezeCode_);
+-    this->molecule.push_back(atom);
++    this->molecule.push_back(make_shared<Atom>(atomSymbol, xPos, yPos, zPos, atomicCharge, freezeCode_));
+ };
+ 
+ void Molecule::addAtom(int atomNumber, double xPos, double yPos, double zPos, double atomicCharge, bool freezeCode_){
+-    Atom atom(atomNumber, xPos, yPos, zPos, atomicCharge, freezeCode_);
+-    this->molecule.push_back(atom);
++    this->molecule.push_back(make_shared<Atom>(atomNumber, xPos, yPos, zPos, atomicCharge, freezeCode_));
+ };
+ 
+ void Molecule::addAtom(Atom atom){
+-    this->molecule.push_back(atom);
++    this->molecule.push_back(make_shared<Atom>(atom));   // stores a copy of the given atom
+ };
+ 
+ vector <string> Molecule::getAtom(int number, bool symbol){
+     vector<string> atomString(4);
+-    Atom atom = this->molecule.at(number-1);
++    Atom atom = *this->molecule.at(number-1);
+ 
+     if(symbol == 0){
+         atomString.at(0) = to_string(atom.getAtomicNumber());
+@@ -240,11 +268,22 @@ vector <string> Molecule::getAtom(int number, bool symbol){
+ };
+ 
+ Atom& Molecule::getAtomObj(int number){
+-    return this->molecule[number];
++    return *this->molecule.at(number);   // .at(): out_of_range instead of reading past the end
++}
++
++shared_ptr<Atom> Molecule::getAtomPtr(int index){
++    int size = (int) this->molecule.size();
++    if (index < 0){
++        index += size;   // -1 -> last atom, as in Python lists
++    };
++    if (index < 0 || index >= size){
++        throw out_of_range("Atom index out of range (molecule has " + to_string(size) + " atoms).");
++    };
++    return this->molecule[index];
+ }
+ 
+ ChargePoint Molecule::getChargePointsObj(int number){
+-    return this->chargePoint[number];
++    return this->chargePoint.at(number);
+ }
+ 
+ void Molecule::setVDWRatio(double VDWratio){
+@@ -311,10 +350,10 @@ Point Molecule::getMassCenter(){
+     vector <double> coordY;
+     vector <double> coordZ;
+     for (int i = 0; i < (int) this->molecule.size(); i++){
+-        massVector.push_back(this->molecule.at(i).getAtomicMass());
+-        coordX.push_back(this->molecule.at(i).getX());
+-        coordY.push_back(this->molecule.at(i).getY());
+-        coordZ.push_back(this->molecule.at(i).getZ());
++        massVector.push_back(this->molecule.at(i)->getAtomicMass());
++        coordX.push_back(this->molecule.at(i)->getX());
++        coordY.push_back(this->molecule.at(i)->getY());
++        coordZ.push_back(this->molecule.at(i)->getZ());
+     };
+     Point temp = MassCenter(massVector, coordX, coordY, coordZ).getMassCenter();
+     
+@@ -330,7 +369,7 @@ Point Molecule::getMassCenter(){
+ 
+ void Molecule::spinMolecule(double angle, Vector3D spinVector){
+     for (int i = 0; i < (int) this->molecule.size(); i++){
+-        this->molecule[i].rotationAxis(angle, spinVector);
++        this->molecule[i]->rotationAxis(angle, spinVector);
+     };
+     if (this->chargePoint.size() != 0){
+         for (int i = 0; i < (int) this->chargePoint.size(); i++){
+@@ -354,7 +393,7 @@ void Molecule::spinMolecule(double angle, char axis){
+ 
+ void Molecule::translation(Vector3D traslationVector){
+     for(int i = 0; i < (int) this->molecule.size(); i++){
+-        this->molecule.at(i).translation(traslationVector);
++        this->molecule.at(i)->translation(traslationVector);
+     };
+     if (this->chargePoint.size() != 0){
+         for(int i = 0; i < (int) this->chargePoint.size(); i++){
+@@ -369,7 +408,7 @@ void Molecule::moveMassCenter(double x, double y, double z){
+ };
+ 
+ void Molecule::moveTail(int atomNumber, double x, double y, double z){
+-    Vector3D traslationVector = Vector3D({x, y, z}, this->molecule.at(atomNumber).getPos());
++    Vector3D traslationVector = Vector3D({x, y, z}, this->molecule.at(atomNumber)->getPos());
+     this->translation(traslationVector);
+ };
+ 
+@@ -379,21 +418,22 @@ Vector3D Molecule::unitVector(Vector3D vector)
+     return Vector3D({vector.getVector()[0]/magnitude, vector.getVector()[1]/magnitude, vector.getVector()[2]/magnitude}, {0.0, 0.0, 0.0});
+ }
+ 
++// Atom indices are checked with .at() (IndexError in Python instead of reading past the end).
+ double Molecule::bondLength(int atomN1, int atomN2){
+-    Vector3D bond = Vector3D(this->molecule[atomN1].getPos(), this->molecule[atomN2].getPos());
++    Vector3D bond = Vector3D(this->molecule.at(atomN1)->getPos(), this->molecule.at(atomN2)->getPos());
+     return bond.magnitude();
+ };
+ 
+ double Molecule::valenceAngle(int atomN1, int atomN2, int atomN3){
+-    Vector3D bond1 = Vector3D(this->molecule[atomN1].getPos(), this->molecule[atomN2].getPos());
+-    Vector3D bond2 = Vector3D(this->molecule[atomN3].getPos(), this->molecule[atomN2].getPos());
++    Vector3D bond1 = Vector3D(this->molecule.at(atomN1)->getPos(), this->molecule.at(atomN2)->getPos());
++    Vector3D bond2 = Vector3D(this->molecule.at(atomN3)->getPos(), this->molecule.at(atomN2)->getPos());
+     return bond1.angle(bond2);
+ };
+ 
+ double Molecule::torsion(int atomN1, int atomN2, int atomN3, int atomN4){
+-    Vector3D bond1 = Vector3D(this->molecule[atomN2].getPos(), this->molecule[atomN1].getPos());
+-    Vector3D bond2 = Vector3D(this->molecule[atomN2].getPos(), this->molecule[atomN3].getPos());
+-    Vector3D bond3 = Vector3D(this->molecule[atomN3].getPos(), this->molecule[atomN4].getPos());
++    Vector3D bond1 = Vector3D(this->molecule.at(atomN2)->getPos(), this->molecule.at(atomN1)->getPos());
++    Vector3D bond2 = Vector3D(this->molecule.at(atomN2)->getPos(), this->molecule.at(atomN3)->getPos());
++    Vector3D bond3 = Vector3D(this->molecule.at(atomN3)->getPos(), this->molecule.at(atomN4)->getPos());
+     Vector3D semi_normal1 = bond1.crossProduct(bond2) / sin(bond1.angle(bond2, 'r'));
+     Vector3D semi_normal2 = bond3.crossProduct(bond2) / sin(bond3.angle(bond2, 'r'));
+     double angleD = semi_normal1.angle(semi_normal2);
+@@ -418,10 +458,10 @@ void Molecule::toXYZ(string fileName){
+     file << this->molecule.size() << endl;
+     file << "XYZ file generated by MoleKing!" << endl;
+     for (int i = 0; i < static_cast<int>(this->molecule.size()); i++){
+-        file << std::left << std::setw(5) << this->molecule[i].getAtomicSymbol() << " "
+-             << std::fixed << std::setw(12) << this->molecule[i].getX()
+-             << std::setw(12) << this->molecule[i].getY()
+-             << std::setw(12) << this->molecule[i].getZ() << std::endl;
++        file << std::left << std::setw(5) << this->molecule[i]->getAtomicSymbol() << " "
++             << std::fixed << std::setw(12) << this->molecule[i]->getX()
++             << std::setw(12) << this->molecule[i]->getY()
++             << std::setw(12) << this->molecule[i]->getZ() << std::endl;
+     }
+     file.close();
+ }
+@@ -432,19 +472,62 @@ string toLower(const std::string& str) {
+     return result;
+ }
+ 
+-void Molecule::toGJF(string fileName, string method, string basis, string addKeywords, string midKeywords, string endKeywords, int charge, int multiplicity, bool zmatrix, vector<double> EField, vector<int> bondFixer, int modHF, int mem, int procs)
+-{    
++// Field components in scientific notation, 8 decimals: " 1.00000000e-04 0.00000000e+00 ..."
++static string formatField(const vector<double>& EField)
++{
++    ostringstream out;
++    out << scientific << setprecision(8);
++    for (double component : EField)
++    {
++        out << " " << component;
++    }
++    return out.str();
++}
+ 
+-    if (bondFixer.size() > 0)
++void Molecule::toGJF(string fileName, string method, string basis, string addKeywords, string midKeywords, string endKeywords, int charge, int multiplicity, bool zmatrix, vector<double> EField, vector<int> bondFixer, int modHF, int mem, int procs)
++{
++    // bondFixer: empty, or 2 or 3 different atom indices (0-based) inside the molecule.
++    // With 3 atoms [a, b, c] the Z-matrix starts a, b, c: Gaussian then puts a at the origin,
++    // b on +z and c in the xz plane (x > 0), the same frame as alignFrame(a, b, c, 'z', "xz").
++    if (bondFixer.size() == 1 || bondFixer.size() > 3)
++    {
++        throw invalid_argument("bondFixer must be empty or have 2 or 3 atom indices.");
++    }
++    if (bondFixer.size() >= 2)
+     {
++        for (int index : bondFixer)
++        {
++            if (index < 0 || index >= (int) this->molecule.size())
++            {
++                throw invalid_argument("bondFixer index " + to_string(index) + " is outside the molecule (0 to " + to_string(this->molecule.size() - 1) + ").");
++            }
++        }
++        for (int i = 0; i < (int) bondFixer.size(); i++)
++        {
++            for (int j = i + 1; j < (int) bondFixer.size(); j++)
++            {
++                if (bondFixer[i] == bondFixer[j])
++                {
++                    throw invalid_argument("bondFixer must contain different atoms.");
++                }
++            }
++        }
+         cout << "WARNING in Molecule::toGJF: Attention, if you used Molecule::alignMolecule before, now it will be oriented in z-axis." << endl;
+     }
+-    else if (bondFixer.size() == 1 || bondFixer.size() > 2)
++
++    // EField: empty, or the three components x, y, z.
++    if (EField.size() != 0 && EField.size() != 3)
+     {
+-        throw invalid_argument("BondFixer must have 2 elements.");
+-        
++        throw invalid_argument("EField must be empty or have 3 components (x, y, z).");
+     }
+ 
++    // Write from a copy: the Z-matrix branch reorders atoms and charge/multiplicity are overwritten.
++    Molecule work = *this;
++    work.writeGJF(fileName, method, basis, addKeywords, midKeywords, endKeywords, charge, multiplicity, zmatrix, EField, bondFixer, modHF, mem, procs);
++}
++
++void Molecule::writeGJF(string fileName, string method, string basis, string addKeywords, string midKeywords, string endKeywords, int charge, int multiplicity, bool zmatrix, vector<double> EField, vector<int> bondFixer, int modHF, int mem, int procs)
++{
+     auto extension = fileName.substr(fileName.find_last_of(".") + 1);
+     if (extension != "gjf" && extension != "com") {
+         fileName = fileName.substr(0, fileName.find_last_of(".")) + ".gjf";
+@@ -487,15 +570,19 @@ void Molecule::toGJF(string fileName, string method, string basis, string addKey
+         throw invalid_argument("Please, just use midKeywords if you have charge points, polarizability and electric field.");
+     }
+ 
++    // Field in Cartesian or Z-matrix input: with NoSymm (added below) Gaussian applies it in the
++    // input orientation and keeps that frame during optimisations (checked with g16, backlog item 4).
+     if (EField.size() > 0) {
+-        if (!zmatrix) 
++        if (toLower(addKeywords).find(toLower("Field=Read")) == string::npos)
+         {
+-            cout <<  "Warning Geometry Optimization with Electric field can only be applied to zmatrix. Set zmatrix=True" << endl;
++            addKeywords += " Field=Read";
+         }
+ 
+-        if (toLower(addKeywords).find(toLower("Field=Read")) == string::npos) 
++        // Keep the input orientation so the field direction is the one written in the file.
++        string lowerKeywords = toLower(addKeywords);
++        if (lowerKeywords.find("nosymm") == string::npos && lowerKeywords.find("symmetry=none") == string::npos)
+         {
+-            addKeywords += " Field=Read";
++            addKeywords += " NoSymm";
+         }
+     }
+         
+@@ -525,32 +612,31 @@ void Molecule::toGJF(string fileName, string method, string basis, string addKey
+     if (!zmatrix)
+     {
+         for (int i = 0; i < static_cast<int>(this->molecule.size()); i++){
+-            file << left << setw(5) << this->molecule[i].getAtomicSymbol() << " "
+-                << fixed << setw(12) << this->molecule[i].getX()
+-                << setw(12) << this->molecule[i].getY()
+-                << setw(12) << this->molecule[i].getZ() << endl;
++            file << left << setw(5) << this->molecule[i]->getAtomicSymbol() << " "
++                << fixed << setw(12) << this->molecule[i]->getX()
++                << setw(12) << this->molecule[i]->getY()
++                << setw(12) << this->molecule[i]->getZ() << endl;
+         }
+     }
+     
+     else 
+     {   
+-        this->reorderMolecule(bondFixer);
+-        this->doIRC();
++        this->reorderMolecule(bondFixer);   // Z-matrix rows only need the atom order, not bonds/angles
+         int sizeMolecule = this->molecule.size();
+ 
+         if (sizeMolecule > 0)
+         {   
+-            file << left << setw(5) << this->molecule[0].getAtomicSymbol() << endl;
++            file << left << setw(5) << this->molecule[0]->getAtomicSymbol() << endl;
+ 
+             if (sizeMolecule > 1)
+             {   
+-                file << left << setw(5) <<  this->molecule[1].getAtomicSymbol() << " "
++                file << left << setw(5) <<  this->molecule[1]->getAtomicSymbol() << " "
+                 << fixed << setw(5) << "1" << " "
+                 << fixed << setw(15) << to_string(this->bondLength(0, 1)) << endl;
+ 
+                 if (sizeMolecule > 2)
+                 {      
+-                    file << left << setw(5) << this->molecule[2].getAtomicSymbol() << " "
++                    file << left << setw(5) << this->molecule[2]->getAtomicSymbol() << " "
+                     << fixed << setw(5) << "1" << " "
+                     << fixed << setw(15) << to_string(this->bondLength(0, 2)) << " "
+                     << fixed << setw(5) << "2" << " "
+@@ -560,7 +646,7 @@ void Molecule::toGJF(string fileName, string method, string basis, string addKey
+                     {
+                         for (int i = 3; (int) i < sizeMolecule; i++)
+                         {   
+-                            file << left << setw(5) << this->molecule[i].getAtomicSymbol() << " "
++                            file << left << setw(5) << this->molecule[i]->getAtomicSymbol() << " "
+                             << fixed << setw(5) << to_string(i-2) << " "
+                             << fixed << setw(15) << to_string(this->bondLength(i-3,i)) << " "
+                             << fixed << setw(5) << to_string(i-1) << " "
+@@ -587,7 +673,7 @@ void Molecule::toGJF(string fileName, string method, string basis, string addKey
+                     << " " <<fixed << setw(12) << this->chargePoint[i].getCharge() << endl;
+             }
+ 
+-            endKeywords += " " + to_string(EField[0]) + " " + to_string(EField[1]) + " " + to_string(EField[2]);
++            endKeywords += formatField(EField);
+             file << endl << " " << endKeywords << endl;
+         }
+ 
+@@ -623,7 +709,7 @@ void Molecule::toGJF(string fileName, string method, string basis, string addKey
+             {
+                 if (EField.size() > 0)
+                 {   
+-                    endKeywords += " " + to_string(EField[0]) + " " + to_string(EField[1]) + " " + to_string(EField[2]);
++                    endKeywords += formatField(EField);
+                     file << endl << " " << endKeywords << endl;
+                 }
+                 else
+@@ -635,7 +721,7 @@ void Molecule::toGJF(string fileName, string method, string basis, string addKey
+             {
+                 if (EField.size() > 0)
+                 {
+-                    endKeywords += " " + to_string(EField[0]) + " " + to_string(EField[1]) + " " + to_string(EField[2]);
++                    endKeywords += formatField(EField);
+                     file << endl << " " << endKeywords << endl;
+                 }
+                 else
+@@ -649,7 +735,7 @@ void Molecule::toGJF(string fileName, string method, string basis, string addKey
+     {   
+         if(EField.size() > 0)
+         {
+-            endKeywords += " " + to_string(EField[0]) + " " + to_string(EField[1]) + " " + to_string(EField[2]);
++            endKeywords += formatField(EField);
+             file << endl << " " << endKeywords << endl;
+         }
+         else
+@@ -668,7 +754,7 @@ void Molecule::alignMolecule(char axis){
+ 
+     for (size_t i = 0; i < this->molecule.size(); ++i)
+     {
+-        coords.row(i) = Eigen::Vector3d(this->molecule[i].getX(), this->molecule[i].getY(), this->molecule[i].getZ());
++        coords.row(i) = Eigen::Vector3d(this->molecule[i]->getX(), this->molecule[i]->getY(), this->molecule[i]->getZ());
+     }
+ 
+     //perform PCA
+@@ -679,11 +765,11 @@ void Molecule::alignMolecule(char axis){
+ 
+     for (size_t i = 0; i < this->molecule.size(); ++i)
+     {
+-        Eigen::Vector3d pos = Eigen::Vector3d(this->molecule[i].getX(), this->molecule[i].getY(), this->molecule[i].getZ());
++        Eigen::Vector3d pos = Eigen::Vector3d(this->molecule[i]->getX(), this->molecule[i]->getY(), this->molecule[i]->getZ());
+         pos = rotationMatrix * pos;
+-        this->molecule[i].setX(pos(0));
+-        this->molecule[i].setY(pos(1));
+-        this->molecule[i].setZ(pos(2));
++        this->molecule[i]->setX(pos(0));
++        this->molecule[i]->setY(pos(1));
++        this->molecule[i]->setZ(pos(2));
+     }
+ 
+     this->moveMassCenter(0,0,0);
+@@ -695,9 +781,9 @@ void Molecule::alignBond(int atom1, int atom2, char axis){
+     
+     // Vetor da ligação
+     Eigen::Vector3d bond(
+-        this->molecule[atom2].getX() - this->molecule[atom1].getX(),
+-        this->molecule[atom2].getY() - this->molecule[atom1].getY(),
+-        this->molecule[atom2].getZ() - this->molecule[atom1].getZ()
++        this->molecule.at(atom2)->getX() - this->molecule.at(atom1)->getX(),
++        this->molecule.at(atom2)->getY() - this->molecule.at(atom1)->getY(),
++        this->molecule.at(atom2)->getZ() - this->molecule.at(atom1)->getZ()
+     );
+     
+     Eigen::Vector3d targetAxis;
+@@ -725,11 +811,11 @@ void Molecule::alignBond(int atom1, int atom2, char axis){
+         
+         // Aplica a rotação a todos os átomos da molécula
+         for (size_t i = 0; i < this->molecule.size(); ++i) {
+-            Eigen::Vector3d pos(this->molecule[i].getX(), this->molecule[i].getY(), this->molecule[i].getZ());
++            Eigen::Vector3d pos(this->molecule[i]->getX(), this->molecule[i]->getY(), this->molecule[i]->getZ());
+             pos = rotationMatrix * pos;
+-            this->molecule[i].setX(pos(0));
+-            this->molecule[i].setY(pos(1));
+-            this->molecule[i].setZ(pos(2));
++            this->molecule[i]->setX(pos(0));
++            this->molecule[i]->setY(pos(1));
++            this->molecule[i]->setZ(pos(2));
+         }
+ 
+         if (this->chargePoint.size() != 0) {
+@@ -747,6 +833,92 @@ void Molecule::alignBond(int atom1, int atom2, char axis){
+ }
+ 
+ 
++// Unit vector of a Cartesian axis given by its letter.
++static Eigen::Vector3d axisUnitVector(char axis)
++{
++    if (axis == 'x') return Eigen::Vector3d(1.0, 0.0, 0.0);
++    if (axis == 'y') return Eigen::Vector3d(0.0, 1.0, 0.0);
++    if (axis == 'z') return Eigen::Vector3d(0.0, 0.0, 1.0);
++    throw invalid_argument("Invalid axis. Use 'x', 'y' or 'z'.");
++}
++
++vector<vector<double>> Molecule::alignFrame(int atom1, int atom2, int atom3, char axis, string plane)
++{
++    // Checks: three different atoms inside the molecule; plane = axis + one other axis.
++    int size = (int) this->molecule.size();
++    for (int index : {atom1, atom2, atom3})
++    {
++        if (index < 0 || index >= size)
++        {
++            throw invalid_argument("alignFrame: atom index " + to_string(index) + " is outside the molecule (0 to " + to_string(size - 1) + ").");
++        }
++    }
++    if (atom1 == atom2 || atom1 == atom3 || atom2 == atom3)
++    {
++        throw invalid_argument("alignFrame: the three atoms must be different.");
++    }
++    if (plane.size() != 2 || plane[0] == plane[1] || (plane[0] != axis && plane[1] != axis))
++    {
++        throw invalid_argument("alignFrame: plane must contain the axis and one other axis, e.g. axis='z', plane='xz'.");
++    }
++    char secondAxis = (plane[0] == axis) ? plane[1] : plane[0];
++
++    // Target frame: t1 = axis, t2 = second axis of the plane, t3 completes a right-handed set.
++    Eigen::Vector3d t1 = axisUnitVector(axis);
++    Eigen::Vector3d t2 = axisUnitVector(secondAxis);
++    Eigen::Vector3d t3 = t1.cross(t2);
++
++    // Molecular frame: e1 along atom1->atom2, e2 = part of atom1->atom3 perpendicular to e1.
++    Eigen::Vector3d r1(this->molecule[atom1]->getX(), this->molecule[atom1]->getY(), this->molecule[atom1]->getZ());
++    Eigen::Vector3d r2(this->molecule[atom2]->getX(), this->molecule[atom2]->getY(), this->molecule[atom2]->getZ());
++    Eigen::Vector3d r3(this->molecule[atom3]->getX(), this->molecule[atom3]->getY(), this->molecule[atom3]->getZ());
++
++    Eigen::Vector3d bond12 = r2 - r1;
++    Eigen::Vector3d bond13 = r3 - r1;
++    if (bond12.norm() < 1e-8 || bond13.norm() < 1e-8)
++    {
++        throw invalid_argument("alignFrame: two of the atoms are at the same position.");
++    }
++    Eigen::Vector3d e1 = bond12.normalized();
++    Eigen::Vector3d perpendicular = bond13 - bond13.dot(e1) * e1;
++    if (perpendicular.norm() < 1e-6 * bond13.norm())
++    {
++        throw invalid_argument("alignFrame: the three atoms are collinear; the plane is not defined.");
++    }
++    Eigen::Vector3d e2 = perpendicular.normalized();
++    Eigen::Vector3d e3 = e1.cross(e2);
++
++    // R sends e1 -> t1, e2 -> t2, e3 -> t3:  R = T * E^T (columns of T and E are the frames).
++    Eigen::Matrix3d T, E;
++    T.col(0) = t1; T.col(1) = t2; T.col(2) = t3;
++    E.col(0) = e1; E.col(1) = e2; E.col(2) = e3;
++    Eigen::Matrix3d R = T * E.transpose();
++
++    // new position = R * (old position - r1), for atoms and charge points.
++    for (size_t i = 0; i < this->molecule.size(); ++i)
++    {
++        Eigen::Vector3d pos(this->molecule[i]->getX(), this->molecule[i]->getY(), this->molecule[i]->getZ());
++        pos = R * (pos - r1);
++        this->molecule[i]->setNewPos(pos(0), pos(1), pos(2));
++    }
++    for (size_t i = 0; i < this->chargePoint.size(); ++i)
++    {
++        Eigen::Vector3d pos(this->chargePoint[i].getX(), this->chargePoint[i].getY(), this->chargePoint[i].getZ());
++        pos = R * (pos - r1);
++        this->chargePoint[i].setNewPos(pos(0), pos(1), pos(2));
++    }
++
++    vector<vector<double>> rotation(3, vector<double>(3));
++    for (int i = 0; i < 3; i++)
++    {
++        for (int j = 0; j < 3; j++)
++        {
++            rotation[i][j] = R(i, j);
++        }
++    }
++    return rotation;
++}
++
+ Eigen::Matrix3d Molecule::getRotationMatrix(Eigen::Vector3d pAxis, char mkAxis)
+ {   
+ 
+@@ -798,14 +970,19 @@ void Molecule::reorderMolecule(vector <int> fixedAtoms)
+ {
+     //create a function that reorders the molecule based on the distance with the first atom
+ 
++    if (this->molecule.size() == 0)
++    {
++        return;   // nothing to reorder (before: molecule[0] was read from an empty list)
++    }
++
+     if (fixedAtoms.size() == 0)
+     {
+         vector <int> temp;
+         vector <double> distances;
+-        vector <double> atom1 = this->molecule[0].getPos();
++        vector <double> atom1 = this->molecule[0]->getPos();
+         
+         for (int i = 1; i < (int) this->molecule.size(); i++){
+-            vector <double> atom2 = this->molecule[i].getPos();
++            vector <double> atom2 = this->molecule[i]->getPos();
+             distances.push_back(Vector3D(atom1, atom2).magnitude());
+         }
+         vector <double> distancesCopy = distances;
+@@ -826,33 +1003,36 @@ void Molecule::reorderMolecule(vector <int> fixedAtoms)
+         }
+         this->molecule = tempMolecule;
+     }
+-    else if (fixedAtoms.size() == 2)
++    else
+     {
++        // 2 or 3 fixed atoms: they come first, in the given order; the others follow,
++        // sorted by distance from the first fixed atom.
+         vector<pair<double, int>> distances;
+-    
+-        vector<double> atom1 = this->molecule[fixedAtoms[0]].getPos();
+-    
++
++        vector<double> atom1 = this->molecule[fixedAtoms[0]]->getPos();
++
+         for (int i = 0; i < (int)this->molecule.size(); i++)
+         {
+-            if (i != fixedAtoms[0] && i != fixedAtoms[1])
++            if (find(fixedAtoms.begin(), fixedAtoms.end(), i) == fixedAtoms.end())
+             {
+-                vector<double> atom2 = this->molecule[i].getPos();
++                vector<double> atom2 = this->molecule[i]->getPos();
+                 distances.push_back({Vector3D(atom1, atom2).magnitude(), i});
+             }
+         }
+-    
+-        // Ordena os átomos por distância em relação ao primeiro átomo fixo
++
+         sort(distances.begin(), distances.end());
+-    
++
+         AtomList tempMolecule;
+-        tempMolecule.push_back(this->molecule[fixedAtoms[0]]);
+-        tempMolecule.push_back(this->molecule[fixedAtoms[1]]);
+-    
++        for (int index : fixedAtoms)
++        {
++            tempMolecule.push_back(this->molecule[index]);
++        }
++
+         for (const auto &pair : distances)
+         {
+             tempMolecule.push_back(this->molecule[pair.second]);
+         }
+-    
++
+         this->molecule = tempMolecule;
+     }
+ 
+@@ -872,39 +1052,30 @@ void Molecule::doIRC(){
+ vector < vector <int> > Molecule::getIRCBonds(){
+     if (this->bonds.size() == 0){
+         this->doIRC();
+-    }    
+-    vector < vector <int> > temp;
+-    for (int i = 0; i < (int) this->bonds.size(); i++){
+-        temp.push_back(this->bonds[i].first);
+     }
+-    return temp;
++    return this->bonds;
+ };
+ 
+ vector < vector <int> > Molecule::getIRCAngles(){
+     if (this->angles.size() == 0){
+         this->doIRC();
+     }
+-    vector < vector <int> > temp;
+-    for (int i = 0; i < (int) this->angles.size(); i++){
+-        temp.push_back(this->angles[i].first);
+-    }
+-    return temp;
++    return this->angles;
+ };
+ 
+ vector < vector <int> > Molecule::getIRCDihedrals(){
+     if (this->dihedrals.size() == 0){
+         this->doIRC();
+     }
+-    //vector < vector <int> > temp(this->dihedrals.size());
+-    vector < vector <int> > temp;
+-    for (int i = 0; i < (int) this->dihedrals.size(); i++){
+-        temp.push_back(this->dihedrals[i].first);
+-    }
+-    return temp;
++    return this->dihedrals;
+ };
+ 
+ vector <Atom> Molecule::moleculeList(){
+-    return this->molecule;
++    vector <Atom> atoms;   // copies of the atoms
++    for (const auto& atom : this->molecule){
++        atoms.push_back(*atom);
++    };
++    return atoms;
+ };
+ 
+ Molecule::iterator Molecule::begin(){
+@@ -916,6 +1087,9 @@ Molecule::iterator Molecule::end(){
+ };
+ 
+ void Molecule::removeAtom(int atomNumber){
++    if (atomNumber < 0 || atomNumber >= (int) this->molecule.size()){
++        throw out_of_range("removeAtom: atom " + to_string(atomNumber) + " is outside the molecule (" + to_string(this->molecule.size()) + " atoms).");
++    };
+     this->molecule.erase(this->molecule.begin() + atomNumber);
+ };
+ 
+@@ -926,7 +1100,7 @@ void Molecule::clear()
+ 
+ void Molecule::removeAtom(Atom atom){
+     for (int i = 0; i < (int) this->molecule.size(); i++){
+-        if (atom == this->molecule[i]){
++        if (atom == *this->molecule[i]){
+             this->molecule.erase(this->molecule.begin() + i);
+             break;
+         };
+@@ -936,9 +1110,13 @@ void Molecule::removeAtom(Atom atom){
+ string Molecule::toStr(){
+     vector <pair <string, int> > s;
+     string result = "Molecule ";
+-    s.push_back(pair <string, int> {this->molecule[0].getAtomicSymbol(), 1});
++    if (this->molecule.size() == 0){
++        result += "with no atoms";   // before: molecule[0] was read from an empty list
++    } else {
++        s.push_back(pair <string, int> {this->molecule[0]->getAtomicSymbol(), 1});
++    };
+     for (int i = 1; i < (int) this->molecule.size(); i++){
+-        string symbol = this->molecule[i].getAtomicSymbol();
++        string symbol = this->molecule[i]->getAtomicSymbol();
+         for (int j = 0; j < (int) s.size(); j++){
+             if (symbol == s[j].first){
+                 int value = s[j].second + 1;
+@@ -968,7 +1146,7 @@ string Molecule::toStr(){
+ bool Molecule::operator==(Molecule mol){
+     if ((int) this->molecule.size() ==(int) mol.getSize()){
+         for (int i = 0; i < (int) this->molecule.size(); i++){
+-            if (this->molecule[i] == mol.getAtomObj(i)){
++            if (*this->molecule[i] == mol.getAtomObj(i)){
+                 continue;
+             } else {
+                 return 0;
+@@ -983,7 +1161,7 @@ bool Molecule::operator==(Molecule mol){
+ bool Molecule::operator!=(Molecule mol){
+     if ((int) this->molecule.size() == (int) mol.getSize()){
+         for (int i = 0; i < (int) this->molecule.size(); i++){
+-            if (this->molecule[i] == mol.getAtomObj(i)){
++            if (*this->molecule[i] == mol.getAtomObj(i)){
+                 continue;
+             } else {
+                 return 1;
+@@ -1012,22 +1190,20 @@ bool Molecule::operator>(Molecule mol){
+ };
+ 
+ void Molecule::removeElement(string element){
+-
+-    Molecule temp = Molecule();
+-
+-    for (int i = 0; i < this->molecule.size(); i++){
+-        if (this->molecule[i].getAtomicSymbol() != element){
+-            temp.addAtom(this->molecule[i]);
++    // Keep the atoms of other elements (the same shared atoms, so Python handles to them stay attached).
++    AtomList kept;
++    for (const auto& atom : this->molecule){
++        if (atom->getAtomicSymbol() != element){
++            kept.push_back(atom);
+         };
+-    }
+-
+-    this->molecule = temp.molecule;
++    };
++    this->molecule = kept;
+ };
+ 
+ Molecule Molecule::copy(){
+     Molecule temp = Molecule();
+     for (int i = 0; i < (int) this->molecule.size(); i++){
+-        temp.addAtom(this->molecule[i]);
++        temp.addAtom(*this->molecule[i]);   // copy of each atom
+     };
+     for (int i = 0; i < (int) this->chargePoint.size(); i++){
+         temp.addChargePoints(this->chargePoint[i]);
+@@ -1038,7 +1214,7 @@ Molecule Molecule::copy(){
+ double Molecule::getMolecularMass(){
+     double molMass = 0;
+     for (int i = 0; i < (int) this->molecule.size(); i++) {
+-        molMass = molMass + this->molecule[i].getAtomicMass();
++        molMass = molMass + this->molecule[i]->getAtomicMass();
+     }
+     return molMass;
+ };
+diff --git a/src/chemicalUnits/Molecule.hpp b/src/chemicalUnits/Molecule.hpp
+index d7e19ca..23a7985 100755
+--- a/src/chemicalUnits/Molecule.hpp
++++ b/src/chemicalUnits/Molecule.hpp
+@@ -29,6 +29,7 @@
+ #include <iterator>
+ #include <algorithm>
+ #include <vector>
++#include <memory>
+ #include "../../include/Eigen/Eigen"
+ #include <cmath>
+ 
+@@ -40,15 +41,19 @@ class Molecule{
+ 
+ private:
+     Vector3D unitVector(Vector3D vector);
+-    typedef vector<Atom> AtomList;
++    // Each atom lives in its own memory and is shared (reference-counted) between the molecule
++    // and any Python Atom object obtained from it, so such objects never point to freed memory.
++    typedef vector< shared_ptr<Atom> > AtomList;
+     double VDWRatio;
+     AtomList molecule;
+     typedef vector<ChargePoint> ChargeList;
+     ChargeList chargePoint;
+     typedef vector < vector <int> > VectorsInt;
+-    vector < pair < vector <int>, StraightSegment > > bonds;
+-    vector < pair < vector <int>, Angle > > angles;
+-    vector < pair < vector <int>, Torsion > > dihedrals;
++    // Topology stored as atom indices only: {i, j}, {i, j, k}, {i, j, k, l}.
++    // (Geometry objects were stored here before, but nothing ever read them.)
++    vector < vector <int> > bonds;
++    vector < vector <int> > angles;
++    vector < vector <int> > dihedrals;
+     int multiplicity, charge;
+     double angleToSpinInAref(int ref, char axisName);   
+     void getBonds();
+@@ -59,6 +64,8 @@ private:
+     void doIRC();
+     string zmatrix = "";
+     void reorderMolecule(vector<int> fixedAtoms);
++    // Body of toGJF; called on a copy so the caller's molecule is never modified.
++    void writeGJF(string fileName, string method, string basis, string addKeywords, string midKeywords, string endKeywords, int charge, int multiplicity, bool zmatrix, vector<double> EField, vector<int> bondFixer, int modHF, int mem, int procs);
+ 
+ 
+ public:
+@@ -67,6 +74,9 @@ public:
+ 
+     Molecule();
+     ~Molecule();
++    // Copying a molecule copies its atoms (new Atom objects), so the copy is independent.
++    Molecule(const Molecule& other);
++    Molecule& operator=(const Molecule& other);
+     void toXYZ(string fileName = "MK_Molecule.xyz");
+     void toGJF(string fileName = "MK_Molecule.gjf", string method = "B3LYP", string basis = "6-311g(d)", string addKeywords = "", string midKeywords = "", string endKeywords = "", int charge = 0, int multiplicity = 1, bool zmatrix=0, vector<double> EField = {}, vector<int> bondFixer = {}, int modHF = -1, int mem = 4, int procs = 1);
+     void addChargePoints(double xPos, double yPos, double zPos, double charge);
+@@ -76,6 +86,9 @@ public:
+     void addAtom(Atom atom);
+     vector <string> getAtom(int number, bool symbol = 0);
+     Atom& getAtomObj(int number);
++    // Shared handle to atom `index`; negative indices count from the end (Python lists).
++    // Throws out_of_range (IndexError in Python) outside -size <= index < size.
++    shared_ptr<Atom> getAtomPtr(int index);
+     ChargePoint getChargePointsObj(int number);
+     void setCharge(int charge);
+     double getCharge();
+@@ -118,6 +131,7 @@ public:
+     double RMSD(Molecule MOL2);
+     void alignMolecule(char axis = 'x');
+     void alignBond(int atom1, int atom2, char axis = 'x');
++    vector<vector<double>> alignFrame(int atom1, int atom2, int atom3, char axis = 'z', string plane = "xz");
+     Eigen::Matrix3d getRotationMatrix(Eigen::Vector3d principalAxis, char mkAxis);
+ 
+ };
+diff --git a/src/chemicalUnits/PeriodicTable.cpp b/src/chemicalUnits/PeriodicTable.cpp
+index 47d4410..08c43e7 100644
+--- a/src/chemicalUnits/PeriodicTable.cpp
++++ b/src/chemicalUnits/PeriodicTable.cpp
+@@ -14,6 +14,7 @@
+ 
+ 
+ #include "PeriodicTable.hpp"
++#include <cctype>
+ 
+ PeriodicTable::PeriodicTable(){
+     //Atomic number table
+@@ -532,59 +533,82 @@ PeriodicTable::~PeriodicTable(){
+     this->ConversionMap.clear();
+ };   
+ 
+-int PeriodicTable::getAtomicNumber(string symbol){
+-    return this->symbolMap[symbol];
++const PeriodicTable& PeriodicTable::shared(){
++    // Function-local static: created the first time shared() is called, then reused
++    // (C++11 guarantees this initialisation happens once, also with threads).
++    static const PeriodicTable table;
++    return table;
+ };
+ 
+-double PeriodicTable::getConstant(string constantName){
+-    if (this->ConstantMap.find(constantName) == this->ConstantMap.end()){
+-        std::string msg = "Constant '" + constantName + "' not found. Available constants: ";
+-        bool first = true;
+-        for (const auto &p : this->ConstantMap){
+-            if (!first) msg += ", ";
+-            msg += p.first;
+-            first = false;
+-        }
+-        throw std::runtime_error(msg);
++string PeriodicTable::normalizeSymbol(const string& symbol){
++    string result = symbol;
++    for (size_t i = 0; i < result.size(); i++){
++        result[i] = (i == 0) ? toupper(result[i]) : tolower(result[i]);
+     };
++    return result;
++};
+ 
+-    return this->ConstantMap[constantName];
++// map::find instead of map[...]: operator[] silently inserts missing keys (a write),
++// which also hid unknown elements behind the value 0.
++
++int PeriodicTable::getAtomicNumber(const string& symbol) const{
++    auto it = this->symbolMap.find(normalizeSymbol(symbol));
++    if (it == this->symbolMap.end()){
++        throw invalid_argument("Unknown element symbol '" + symbol + "'.");
++    };
++    return it->second;
+ };
+ 
+-double PeriodicTable::getConversion(string conversionName){
+-    if (this->ConversionMap.find(conversionName) == this->ConversionMap.end()){
+-        std::string msg = "Conversion '" + conversionName + "' not found. Available conversions: ";
+-        bool first = true;
+-        for (const auto &p : this->ConversionMap){
+-            if (!first) msg += ", ";
+-            msg += p.first;
+-            first = false;
+-        }
+-        throw std::runtime_error(msg);
++string PeriodicTable::getSymbol(int atomicNumber) const{
++    for (auto it = this->symbolMap.begin(); it != this->symbolMap.end(); ++it){
++        if (it->second == atomicNumber){
++            return it->first;
++        };
+     };
+-    return this->ConversionMap[conversionName];
++    throw invalid_argument("Unknown atomic number " + to_string(atomicNumber) + ".");
+ };
+ 
+-double PeriodicTable::getAtomicMass(string symbol){
+-    return this->massMap[symbol];
++double PeriodicTable::getAtomicMass(const string& symbol) const{
++    auto it = this->massMap.find(normalizeSymbol(symbol));
++    return (it == this->massMap.end()) ? 0.0 : it->second;
+ };
+ 
+-double PeriodicTable::getCovalentRadii(string symbol){
+-    return this->radiiMap[symbol];
++double PeriodicTable::getCovalentRadii(const string& symbol) const{
++    auto it = this->radiiMap.find(normalizeSymbol(symbol));
++    return (it == this->radiiMap.end()) ? 0.0 : it->second;
+ };
+ 
+-string PeriodicTable::getColor(string symbol){
+-    return this->ColorMap[symbol];
++string PeriodicTable::getColor(const string& symbol) const{
++    auto it = this->ColorMap.find(normalizeSymbol(symbol));
++    return (it == this->ColorMap.end()) ? "" : it->second;
+ };
+ 
+-string PeriodicTable::getSymbol(int atomicNumber){
+-    string target = "";
+-    for (map<string, int>::iterator it=this->symbolMap.begin(); it!=this->symbolMap.end(); ++it){
+-        if (it->second == atomicNumber){
+-            return it->first;
++double PeriodicTable::getConstant(const string& constantName) const{
++    auto it = this->ConstantMap.find(constantName);
++    if (it == this->ConstantMap.end()){
++        string msg = "Constant '" + constantName + "' not found. Available constants: ";
++        bool first = true;
++        for (const auto &p : this->ConstantMap){
++            if (!first) msg += ", ";
++            msg += p.first;
++            first = false;
+         };
++        throw runtime_error(msg);
+     };
+-    return target;
+-
++    return it->second;
+ };
+ 
++double PeriodicTable::getConversion(const string& conversionName) const{
++    auto it = this->ConversionMap.find(conversionName);
++    if (it == this->ConversionMap.end()){
++        string msg = "Conversion '" + conversionName + "' not found. Available conversions: ";
++        bool first = true;
++        for (const auto &p : this->ConversionMap){
++            if (!first) msg += ", ";
++            msg += p.first;
++            first = false;
++        };
++        throw runtime_error(msg);
++    };
++    return it->second;
++};
+diff --git a/src/chemicalUnits/PeriodicTable.hpp b/src/chemicalUnits/PeriodicTable.hpp
+index 8db0f40..cc437b6 100755
+--- a/src/chemicalUnits/PeriodicTable.hpp
++++ b/src/chemicalUnits/PeriodicTable.hpp
+@@ -37,13 +37,23 @@ class PeriodicTable{
+     public:
+     PeriodicTable();
+     ~PeriodicTable();
+-    int getAtomicNumber(string symbol);
+-    double getAtomicMass(string symbol);
+-    string getSymbol(int atomicNumber);
+-    double getCovalentRadii(string symbol);
+-    double getConstant(string constantName);
+-    double getConversion(string conversionName);
+-    string getColor(string symbol);
++
++    // One table shared by all of MoleKing's C++ code: built once (on first use), then only read.
++    // Building a table costs ~500 map insertions, so creating one per atom was the main cost.
++    static const PeriodicTable& shared();
++
++    // "bR" -> "Br": element symbols are matched regardless of case (Psi4 prints "BR").
++    static string normalizeSymbol(const string& symbol);
++
++    // Lookups only read the maps (const). Unknown symbols/numbers throw invalid_argument
++    // (ValueError in Python) in getAtomicNumber and getSymbol; the other getters return 0 / "".
++    int getAtomicNumber(const string& symbol) const;
++    double getAtomicMass(const string& symbol) const;
++    string getSymbol(int atomicNumber) const;
++    double getCovalentRadii(const string& symbol) const;
++    double getConstant(const string& constantName) const;
++    double getConversion(const string& conversionName) const;
++    string getColor(const string& symbol) const;
+ };
+ 
+ #endif /* PeriodicTable_hpp */
+diff --git a/src/chemicalUnits/SupraMolecule.cpp b/src/chemicalUnits/SupraMolecule.cpp
+index c4e4931..e06f65a 100755
+--- a/src/chemicalUnits/SupraMolecule.cpp
++++ b/src/chemicalUnits/SupraMolecule.cpp
+@@ -55,7 +55,7 @@ string SupraMolecule::toStr(){
+ }
+ 
+ Molecule SupraMolecule::getMolecule(int numberMolecule){
+-    return this->supraMolecule[numberMolecule];
++    return this->supraMolecule.at(numberMolecule);   // .at(): IndexError instead of reading past the end
+ };
+ 
+ void SupraMolecule::setMultiplicity(int multiplicity){
+diff --git a/src/chemicalUnits/pov.cpp b/src/chemicalUnits/pov.cpp
+index 7648ce7..c9407c8 100644
+--- a/src/chemicalUnits/pov.cpp
++++ b/src/chemicalUnits/pov.cpp
+@@ -17,7 +17,6 @@
+ 
+ PovRay::PovRay(const Molecule& mol) : mol(mol) {
+     this->mol = mol;
+-    this->PT = PeriodicTable(); 
+     getLookAtPos();
+     atomFarFromCM();
+     buildFile();
+diff --git a/src/chemicalUnits/pov.hpp b/src/chemicalUnits/pov.hpp
+index 97b91f3..4838d84 100644
+--- a/src/chemicalUnits/pov.hpp
++++ b/src/chemicalUnits/pov.hpp
+@@ -35,7 +35,7 @@ private:
+     double setAtomicRadii(string atomicSymbol);
+     string setAtomicColor(string atomicSymbol);
+     Molecule mol;
+-    PeriodicTable PT;
++    const PeriodicTable& PT = PeriodicTable::shared();   // shared read-only table
+ 
+     double maxDist;
+ 
+diff --git a/src/main.cpp b/src/main.cpp
+index 61ea842..5355213 100644
+--- a/src/main.cpp
++++ b/src/main.cpp
+@@ -28,6 +28,7 @@
+ #include "myMath/Vectors.hpp"
+ #include "outputProcess/G16Process.hpp"
+ #include "outputProcess/Psi4Process.hpp"
++#include "myMath/Frame.hpp"
+ #include "outputProcess/OrcaProcess.hpp"
+ #include "chemicalUnits/pov.cpp"
+ #include "chemicalUnits/pov.hpp"
+@@ -38,7 +39,10 @@ using namespace std;
+ #include <pybind11/pytypes.h>
+ namespace py = pybind11;
+ PYBIND11_MODULE(MoleKing, m) {
+-    
++
++    m.def("rotateVector", &rotateVector, py::arg("R"), py::arg("v"), "Returns R * v: a vector (e.g. a field) from the old frame into the frame produced by Molecule.alignFrame.");
++    m.def("inverseRotateVector", &inverseRotateVector, py::arg("R"), py::arg("v"), "Returns R^T * v: a vector from the alignFrame frame back into the old frame.");
++
+     py::class_<PeriodicTable>(m, "PeriodicTable", "This class creates a virtual Periodic Table.")
+         .def(py::init())
+         .def("getAtomicNumber", &PeriodicTable::getAtomicNumber)
+@@ -49,7 +53,7 @@ PYBIND11_MODULE(MoleKing, m) {
+         .def("getConversion", &PeriodicTable::getConversion)
+         .def("getColor", &PeriodicTable::getColor);
+     
+-    py::class_<Atom>(m, "Atom", "This class creates a atom variable type allowing for the usage in python like a primitive type.")
++    py::class_<Atom, std::shared_ptr<Atom>>(m, "Atom", "This class creates a atom variable type allowing for the usage in python like a primitive type.")
+         .def(py::init<int, double, double, double, double, bool>(), py::arg("atomicNumber"), py::arg("xPos"), py::arg("yPos"), py::arg("zPos"), py::arg("atomicCharge") = 0.0, py::arg("freezeCode_") = 0)
+         .def(py::init<string, double, double, double, double, bool>(), py::arg("atomicSymbol"), py::arg("xPos"), py::arg("yPos"), py::arg("zPos"), py::arg("atomicCharge") = 0.0, py::arg("freezeCode_") = 0)
+         .def("getAtomicMass", &Atom::getAtomicMass)
+@@ -108,7 +112,8 @@ PYBIND11_MODULE(MoleKing, m) {
+         .def("removeAtom", (void (Molecule::*)(int)) &Molecule::removeAtom)
+         .def("removeAtom", (void (Molecule::*)(Atom)) &Molecule::removeAtom)
+         .def("getAtom", &Molecule::getAtom, py::arg("number")=0, py::arg("symbol")=0)
+-        .def("__getitem__", &Molecule::getAtomObj, py::return_value_policy::reference)
++        // Shared handle: the Python Atom co-owns the atom, so it stays valid when the molecule changes.
++        .def("__getitem__", &Molecule::getAtomPtr)
+         .def("__str__", &Molecule::toStr)
+         .def("setCharge", &Molecule::setCharge)
+         .def("getCharge", &Molecule::getCharge)
+@@ -117,7 +122,7 @@ PYBIND11_MODULE(MoleKing, m) {
+         .def("__lt__", &Molecule::operator<)
+         .def("__gt__", &Molecule::operator>)
+         .def("__len__", &Molecule::getSize)
+-        .def("__iter__", [](Molecule &mol) {return py::make_iterator(mol.begin(), mol.end());}, py::keep_alive<0, 1>())
++        // No __iter__: Python iterates with __getitem__(0), (1), ... until IndexError, always bounds-checked.
+         .def("setMultiplicity", &Molecule::setMultiplicity)
+         .def("setVDWRatio", &Molecule::setVDWRatio)
+         .def("getVDWRatio", &Molecule::getVDWRatio)
+@@ -145,6 +150,7 @@ PYBIND11_MODULE(MoleKing, m) {
+         .def("toGJF", &Molecule::toGJF, py::arg("fileName") = "MK_Molecule.gjf", py::arg("method") = "B3LYP", py::arg("basis") = "6-311g(d)", py::arg("addKeywords") = "", py::arg("midKeywords") = "", py::arg("endKeywords") = "", py::arg("charge") = 0, py::arg("multiplicity") = 1, py::arg("zmatrix") = 0, py::arg("EField") = vector<double> {}, py::arg("bondFixer") = vector<int> {}, py::arg("modHF") = -1, py::arg("mem") = 4, py::arg("procs") = 1)
+         .def("alignMolecule", &Molecule::alignMolecule, py::arg("axis") = 'x')
+         .def("alignBond", &Molecule::alignBond, py::arg("atom1"), py::arg("atom2"), py::arg("axis") = 'x')
++        .def("alignFrame", &Molecule::alignFrame, py::arg("atom1"), py::arg("atom2"), py::arg("atom3"), py::arg("axis") = 'z', py::arg("plane") = "xz", "Atom1 to the origin, atom1->atom2 along +axis, atom3 in plane on the positive side. Returns the rotation matrix R (new = R * (old - r_atom1)).")
+         .def("getMM", &Molecule::getMolecularMass);
+ 
+     py::class_<SupraMolecule>(m, "SupraMolecule", "This class creates a set of molecules variable type allowing for the usage in python like a primitive type.")
+diff --git a/src/myMath/Geometry.cpp b/src/myMath/Geometry.cpp
+index 5bc1fbc..dfa6dda 100755
+--- a/src/myMath/Geometry.cpp
++++ b/src/myMath/Geometry.cpp
+@@ -17,26 +17,10 @@
+ 
+ // Point class //
+ 
+-Point::Point(){};
++Point::Point(){};   // x = y = z = 0 (default member values)
+ 
+ Point::Point(double coord1, double coord2, double coord3, char typeCoord){
+-    if (typeCoord == 'c'){
+-        this->x = coord1;
+-        this->y = coord2;
+-        this->z = coord3;
+-        vector<double> temp = SphericalCoords(this->x, this->y, this->z, 'c').toSpherical();
+-        this->radius = temp[0];
+-        this->tetha = temp[1];
+-        this->phi = temp[2];
+-    } else {
+-        this->radius = coord1;
+-        this->tetha = coord2;
+-        this->phi = coord3;
+-        vector<double> temp = SphericalCoords(this->radius, this->tetha, this->phi, 's').toCartesian();
+-        this->x = temp[0];
+-        this->y = temp[1];
+-        this->z = temp[2];
+-    };
++    this->setPoint(coord1, coord2, coord3, typeCoord);
+ };
+ 
+ void Point::setPoint(double coord1, double coord2, double coord3, char typeCoord){
+@@ -44,88 +28,41 @@ void Point::setPoint(double coord1, double coord2, double coord3, char typeCoord
+         this->x = coord1;
+         this->y = coord2;
+         this->z = coord3;
+-        vector<double> temp = SphericalCoords(this->x, this->y, this->z, 'c').toSpherical();
+-        this->radius = temp[0];
+-        this->tetha = temp[1];
+-        this->phi = temp[2];
+     } else {
+-        this->radius = coord1;
+-        this->tetha = coord2;
+-        this->phi = coord3;
+-        vector<double> temp = SphericalCoords(this->radius, this->tetha, this->phi, 's').toCartesian();
++        // (radius, polar angle, azimuthal angle) in degrees -> Cartesian
++        vector<double> temp = SphericalCoords(coord1, coord2, coord3, 's').toCartesian();
+         this->x = temp[0];
+         this->y = temp[1];
+         this->z = temp[2];
+     };
+ };
+ 
+-Point::~Point(){
+-    this->x = 0.0;
+-    this->y = 0.0;
+-    this->z = 0.0;
+-    this->radius = 0.0;
+-    this->tetha = 0.0;
+-    this->phi =  0.0;
+-};
++Point::~Point(){};
+ 
+ bool Point::operator==(Point point2){
+-    bool value;
+-    if (this->x == point2.getCoords('c')[0]){
+-        if (this->y == point2.getCoords('c')[1]){
+-            if (this->z == point2.getCoords('c')[2]){
+-                value = 1;
+-            } else {
+-                value = 0;
+-            };
+-        } else {
+-            value = 0;
+-        };
+-    } else {
+-        value = 0;
+-    };
+-    return value;
++    return this->x == point2.x && this->y == point2.y && this->z == point2.z;
+ };
+ 
+ void Point::setCoords(vector <double> newValues, char typeCoord = 'c' /* 'c' for cartesian coordinates, 's' for spherical*/){
+-    if(typeCoord == 'c'){
+-        this->x = newValues[0];
+-        this->y = newValues[1];
+-        this->z = newValues[2];
+-        vector<double> temp = SphericalCoords(this->x, this->y, this->z, 'c').toSpherical();
+-        this->radius = temp[0];
+-        this->tetha = temp[1];
+-        this->phi = temp[2];
+-    } else {
+-        this->radius = newValues[0];
+-        this->tetha = newValues[1];
+-        this->phi = newValues[2];
+-        vector<double> temp = SphericalCoords(this->radius, this->tetha, this->phi, 's').toCartesian();
+-        this->x = temp[0];
+-        this->y = temp[1];
+-        this->z = temp[2];
+-    };
++    this->setPoint(newValues[0], newValues[1], newValues[2], typeCoord);
+ };
+ 
+ void Point::setCoord(char coordName, double newValue){
+-    if(coordName == 'x'){
++    if (coordName == 'x'){
+         this->x = newValue;
+     } else if (coordName == 'y'){
+         this->y = newValue;
+-    } else if(coordName == 'z'){
++    } else if (coordName == 'z'){
+         this->z = newValue;
+-    } else if(coordName == 'r'){
+-        this->radius = newValue;
+-    } else if(coordName == 't'){
+-        this->tetha = newValue;
+-    } else if(coordName == 'p'){
+-        this->phi = newValue;
++    } else if (coordName == 'r' || coordName == 't' || coordName == 'p'){
++        // Change one spherical component: current (r, theta, phi), replace one, convert back.
++        vector<double> s = this->getCoords('s');
++        int k = (coordName == 'r') ? 0 : (coordName == 't') ? 1 : 2;
++        s[k] = newValue;
++        this->setPoint(s[0], s[1], s[2], 's');
+     } else {
+-        exit (EXIT_FAILURE);
+-    };
+-    if (coordName == 'x' || coordName == 'y' || coordName == 'z'){
+-        this->setCoords(vector <double> {this->x, this->y, this->z}, 'c');
+-    } else {
+-        this->setCoords(vector <double> {this->radius, this->tetha, this->phi}, 's');
++        // Before: exit(EXIT_FAILURE), which closed the Python interpreter.
++        throw invalid_argument(string("Unknown coordinate name '") + coordName + "'. Use x, y, z, r, t or p.");
+     };
+ };
+ 
+@@ -133,47 +70,33 @@ vector<double> Point::getCoords(char typeCoord = 'c'){
+     if (typeCoord == 'c'){
+         return vector <double> {this->x, this->y, this->z};
+     } else {
+-        return vector <double> {this->radius, this->tetha, this->phi};
++        return SphericalCoords(this->x, this->y, this->z, 'c').toSpherical();
+     };
+ };
+ 
+ void Point::translation(Vector3D translationVector){
+-    vector < vector < double> > posMatrix= { {this->x}, {this->y}, {this->z}, {1.0} };
+-    Matrix transMAtrix = Matrix( { {1.0, 0.0, 0.0, translationVector.axisValue('i')},
+-                                   {0.0, 1.0, 0.0, translationVector.axisValue('j')},
+-                                   {0.0, 0.0, 1.0, translationVector.axisValue('k')},
+-                                   {0.0, 0.0, 0.0, 1.0} } );
+-    Matrix newPos = transMAtrix.multiplication(posMatrix);
+-    this->x = newPos.element(1, 1);
+-    this->y = newPos.element(2, 1);
+-    this->z = newPos.element(3, 1);
+-    vector <double> newPosSpherical = SphericalCoords(this->x, this->y, this->z, 'c').toSpherical();
+-    this->radius = newPosSpherical[0];
+-    this->tetha = newPosSpherical[1];
+-    this->phi = newPosSpherical[2];
++    // Before: a 4x4 matrix product per point; a translation is just an addition.
++    this->x += translationVector.axisValue('i');
++    this->y += translationVector.axisValue('j');
++    this->z += translationVector.axisValue('k');
+ };
+ 
+ 
+ void Point::rotationVector(double angle, Vector3D unitVector){
++    // Rotation by angle (degrees) about the unit axis u (Rodrigues formula), same matrix as before,
++    // written with plain doubles instead of building Matrix objects.
+     angle = M_PI * angle / 180;
+-    double x_u = unitVector.axisValue('i');
+-    double y_u = unitVector.axisValue('j');
+-    double z_u = unitVector.axisValue('k');
+-    vector < vector < double> > posMatrix= { {this->x}, {this->y}, {this->z}, {1.0} };
+-
+-    Matrix rotMatrix = Matrix( { { cos(angle) + pow(x_u, 2)*(1 - cos(angle)), y_u * x_u * (1 - cos(angle)) - z_u * (sin(angle)), z_u * x_u * (1 - cos(angle)) + y_u * (sin(angle)), 0.0},
+-                                 { x_u * y_u * (1 - cos(angle)) + z_u * (sin(angle)), cos(angle) + (1 - cos(angle)) * pow(y_u, 2), z_u * y_u * (1 - cos(angle)) - x_u * (sin(angle)), 0.0},
+-                                 { x_u * z_u * (1 - cos(angle)) - y_u * sin(angle), y_u * z_u * (1 - cos(angle)) + x_u * sin(angle), cos(angle) + (1 - cos(angle)) * pow(z_u, 2), 0.0},
+-                                 {0.0, 0.0, 0.0, 1.0} } );
+-
+-    Matrix newPos = rotMatrix.multiplication(posMatrix);
+-    this->x = newPos.element(1, 1);
+-    this->y = newPos.element(2, 1);
+-    this->z = newPos.element(3, 1);
+-    vector <double> newPosSpherical = SphericalCoords(this->x, this->y, this->z, 'c').toSpherical();
+-    this->radius = newPosSpherical[0];
+-    this->tetha = newPosSpherical[1];
+-    this->phi = newPosSpherical[2];
++    double ux = unitVector.axisValue('i');
++    double uy = unitVector.axisValue('j');
++    double uz = unitVector.axisValue('k');
++    double c = cos(angle), s = sin(angle), t = 1.0 - c;
++
++    double newX = (c + ux*ux*t) * this->x + (ux*uy*t - uz*s) * this->y + (ux*uz*t + uy*s) * this->z;
++    double newY = (uy*ux*t + uz*s) * this->x + (c + uy*uy*t) * this->y + (uy*uz*t - ux*s) * this->z;
++    double newZ = (uz*ux*t - uy*s) * this->x + (uz*uy*t + ux*s) * this->y + (c + uz*uz*t) * this->z;
++    this->x = newX;
++    this->y = newY;
++    this->z = newZ;
+ }
+ 
+ string Point::toStr(char spaceType){
+@@ -182,8 +105,9 @@ string Point::toStr(char spaceType){
+         temp = temp + "Cartesian Space (x, y, z): ";
+         temp = temp + "(" + to_string(this->x) + ", " + to_string(this->y) + ", " + to_string(this->z) + ")";
+     } else {
++        vector<double> s = this->getCoords('s');
+         temp = temp + "Spherical Space: (Radius, Polar Angle, Azimuthal Angle)";
+-        temp = temp + "(" + to_string(this->radius) + ", " + to_string(this->tetha) + ", " + to_string(this->phi) + ")";
++        temp = temp + "(" + to_string(s[0]) + ", " + to_string(s[1]) + ", " + to_string(s[2]) + ")";
+     };
+     return temp;
+ };
+@@ -226,11 +150,11 @@ vector <double> SphericalCoords::toSpherical(){
+         return vector <double> {0, 0, 0};
+     }
+     c.tetha = acos(c.z/c.radius) * 180 / M_PI;
+-    double xy = sqrt(pow(c.x, 2) + pow(c.y,2));
+-    if (xy == 0){
+-        c.phi =0;
+-    } else {
+-        c.phi = acos(c.x/xy) * 180 / M_PI;
++    // Azimuth in [0, 360): atan2 keeps the sign of y (acos(x/sqrt(x^2+y^2)) folded y<0 onto y>0).
++    // Same value as before for y >= 0; atan2(0, 0) = 0 on the z axis, as before.
++    c.phi = atan2(c.y, c.x) * 180 / M_PI;
++    if (c.phi < 0){
++        c.phi += 360.0;
+     };
+     return vector <double> {c.radius, c.tetha, c.phi};
+ };
+diff --git a/src/myMath/Geometry.hpp b/src/myMath/Geometry.hpp
+index a225104..7294d44 100755
+--- a/src/myMath/Geometry.hpp
++++ b/src/myMath/Geometry.hpp
+@@ -28,7 +28,8 @@ using namespace std;
+ 
+ class Point{
+     private:
+-    double radius, tetha, phi, x, y, z;
++    // Only Cartesian coordinates are stored (Angstrom); spherical ones are computed when asked for.
++    double x = 0.0, y = 0.0, z = 0.0;
+ 
+     public:
+     Point(double coord1, double coord2, double coord3, char typeCoord = 'c');
+@@ -42,6 +43,10 @@ class Point{
+     void translation(Vector3D traslationVector);
+     void rotationVector(double angle, Vector3D unitVector);
+     string toStr(char spaceType = 'c');
++    // Direct access without building a vector (used by Atom::getX/getY/getZ).
++    double getX() const { return x; }
++    double getY() const { return y; }
++    double getZ() const { return z; }
+ };
+ 
+ class SphericalCoords{
+diff --git a/src/myMath/Matrix.cpp b/src/myMath/Matrix.cpp
+index 5772fc0..563b42f 100755
+--- a/src/myMath/Matrix.cpp
++++ b/src/myMath/Matrix.cpp
+@@ -140,7 +140,7 @@ vector < vector <double> >  Matrix::getCofactor(vector< vector <double> > mat, i
+ };
+ 
+ double Matrix::element(long i = 1, long j = 1){
+-    return matrix[i-1][j-1];
++    return matrix.at(i-1).at(j-1);   // 1-based indices; .at(): IndexError when out of range
+ };
+ 
+ void Matrix::print(){
+@@ -153,7 +153,7 @@ void Matrix::print(){
+ };
+ 
+ vector <double> Matrix::getLine(int i){
+-    return this->matrix[i];
++    return this->matrix.at(i);   // .at(): IndexError instead of reading past the end
+ };
+ 
+ string Matrix::toStr(){
+diff --git a/src/outputProcess/G16Process.hpp b/src/outputProcess/G16Process.hpp
+index 49db281..e1e4784 100644
+--- a/src/outputProcess/G16Process.hpp
++++ b/src/outputProcess/G16Process.hpp
+@@ -38,7 +38,7 @@ private:
+     //* Constants
+ 
+     //periodic table from PeriodicTable class
+-    PeriodicTable pt;
++    const PeriodicTable& pt = PeriodicTable::shared();   // shared read-only table
+ 
+     // const double k_B = 1.3806503E-23;                    // Boltzmann (J/K)
+     // const double h = 6.62607004E-34;                     // Planck (J*s)
+diff --git a/src/outputProcess/OrcaProcess.hpp b/src/outputProcess/OrcaProcess.hpp
+index b9f17ea..3bf17af 100644
+--- a/src/outputProcess/OrcaProcess.hpp
++++ b/src/outputProcess/OrcaProcess.hpp
+@@ -37,7 +37,7 @@ private:
+ 
+     //* Constants
+ 
+-    PeriodicTable pt;
++    const PeriodicTable& pt = PeriodicTable::shared();   // shared read-only table
+ 
+     //* istringstream
+ 
+diff --git a/tests/test_output.py b/tests/test_output.py
+index dbdd39d..6e301cd 100644
+--- a/tests/test_output.py
++++ b/tests/test_output.py
+@@ -248,5 +248,5 @@ class TestPSI4Output():
+ 
+     def test_psi4_geo(self):
+         file = Psi4OUTfile(os.path.join(self.home_path,'MK_Test.out'))
+-        assert file.getMolecule().__str__() == 'Molecule BR_{4}O_{2}N_{2}C_{44}H_{30}, with charge 0 and multiplicity 1'
++        assert file.getMolecule().__str__() == 'Molecule Br_{4}O_{2}N_{2}C_{44}H_{30}, with charge 0 and multiplicity 1'
+         assert file.getCharge() == 0
+=== NEW FILE: src/myMath/Frame.cpp
+//   MoleKing //
+//
+//   File:        [Frame.cpp]
+//
+//   Description: ['Rotate vectors (e.g. an electric field) between two Cartesian frames.']
+
+#include "Frame.hpp"
+#include <stdexcept>
+
+// Both functions need a 3x3 matrix and a 3-component vector.
+static void checkSizes(const vector<vector<double>>& R, const vector<double>& v)
+{
+    if (R.size() != 3 || R[0].size() != 3 || R[1].size() != 3 || R[2].size() != 3)
+    {
+        throw invalid_argument("The rotation matrix must be 3x3.");
+    }
+    if (v.size() != 3)
+    {
+        throw invalid_argument("The vector must have 3 components.");
+    }
+}
+
+vector<double> rotateVector(const vector<vector<double>>& R, const vector<double>& v)
+{
+    checkSizes(R, v);
+    vector<double> result(3, 0.0);
+    for (int i = 0; i < 3; i++)
+    {
+        for (int j = 0; j < 3; j++)
+        {
+            result[i] += R[i][j] * v[j];   // (R v)_i
+        }
+    }
+    return result;
+}
+
+vector<double> inverseRotateVector(const vector<vector<double>>& R, const vector<double>& v)
+{
+    checkSizes(R, v);
+    vector<double> result(3, 0.0);
+    for (int i = 0; i < 3; i++)
+    {
+        for (int j = 0; j < 3; j++)
+        {
+            result[i] += R[j][i] * v[j];   // (R^T v)_i; R^T is the inverse of a rotation
+        }
+    }
+    return result;
+}
+=== NEW FILE: src/myMath/Frame.hpp
+//   MoleKing //
+//
+//   File:        [Frame.hpp]
+//
+//   Description: ['Rotate vectors (e.g. an electric field) between two Cartesian frames.']
+
+#ifndef Frame_hpp
+#define Frame_hpp
+
+#include <vector>
+
+using namespace std;
+
+// R is the 3x3 rotation returned by Molecule::alignFrame (new = R * old).
+// rotateVector:        old frame -> aligned frame, returns R * v.
+// inverseRotateVector: aligned frame -> old frame, returns R^T * v.
+vector<double> rotateVector(const vector<vector<double>>& R, const vector<double>& v);
+vector<double> inverseRotateVector(const vector<vector<double>>& R, const vector<double>& v);
+
+#endif /* Frame_hpp */
+=== NEW FILE: tests/test_atom_refs.py
+"""Atoms obtained from a Molecule stay valid (shared atoms) and indexing follows Python lists."""
+import gc
+
+import pytest
+
+from MoleKing import Atom, Molecule
+
+
+def water():
+    mol = Molecule()
+    mol.addAtom("O", 0.0, 0.0, 0.0)
+    mol.addAtom("H", 0.96, 0.0, 0.0)
+    mol.addAtom("H", -0.24, 0.93, 0.0)
+    return mol
+
+
+def test_atom_edits_reach_molecule_after_it_grows():
+    mol = water()
+    atom = mol[0]
+    for i in range(100):
+        mol.addAtom("H", float(i), 5.0, 0.0)   # forces the atom storage to grow
+    atom.setX(5.0)
+    assert mol[0].getX() == 5.0
+
+
+def test_in_place_edit_through_index():
+    mol = water()
+    mol[0].setAtomicCharge(0.5)
+    mol[1].setNewPos(1.0, 1.0, 1.0)
+    assert mol[0].getAtomicCharge() == 0.5
+    assert mol[1].getPos() == [1.0, 1.0, 1.0]
+
+
+def test_removed_atom_stays_valid_and_detached():
+    mol = water()
+    atom = mol[1]
+    mol.removeAtom(1)
+    assert len(mol) == 2
+    assert atom.getX() == 0.96                 # still the same atom, now outside the molecule
+    atom.setX(3.0)
+    assert [a.getX() for a in mol] == [0.0, -0.24]
+
+
+def test_atom_outlives_its_molecule():
+    atom = water()[0]
+    gc.collect()
+    assert atom.getAtomicSymbol() == "O"
+    assert atom.getPos() == [0.0, 0.0, 0.0]
+
+
+def test_negative_indices_like_lists():
+    mol = water()
+    assert mol[-1].getX() == -0.24
+    assert mol[-3].getAtomicSymbol() == "O"
+
+
+@pytest.mark.parametrize("index", [3, 10, -4])
+def test_index_out_of_range_raises(index):
+    with pytest.raises(IndexError):
+        water()[index]
+
+
+def test_iteration_lists_all_atoms():
+    assert [a.getAtomicSymbol() for a in water()] == ["O", "H", "H"]
+
+
+def test_copy_has_its_own_atoms():
+    mol = water()
+    other = mol.copy()
+    other[0].setX(7.0)
+    assert mol[0].getX() == 0.0
+
+
+def test_addAtom_stores_a_copy():
+    """Unchanged behaviour: adding an Atom object adds a copy of it."""
+    mol = water()
+    atom = Atom("C", 1.0, 1.0, 1.0)
+    mol.addAtom(atom)
+    atom.setX(9.0)
+    assert mol[-1].getX() == 1.0
+=== NEW FILE: tests/test_bounds.py
+"""Out-of-range indices and empty molecules give Python exceptions, never invalid memory reads or crashes.
+
+Several of these cases crashed the interpreter before the fix, so each runs in a child process
+(run_isolated) that prints the exception type it got.
+"""
+import subprocess
+import sys
+import textwrap
+
+PRELUDE = """
+import MoleKing as mk
+def water():
+    m = mk.Molecule()
+    m.addAtom('O', 0.0, 0.0, 0.0); m.addAtom('H', 0.96, 0.0, 0.0); m.addAtom('H', -0.24, 0.93, 0.0)
+    return m
+"""
+
+
+def run_isolated(code):
+    """Run `code` in a fresh interpreter; return what it printed (stdout) or a crash marker."""
+    script = PRELUDE + "try:\n" + textwrap.indent(textwrap.dedent(code), "    ") + \
+        "\n    print('no error')\nexcept Exception as e:\n    print(type(e).__name__)\n"
+    child = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True)
+    if child.returncode != 0:
+        return f"crash (exit {child.returncode})"
+    return child.stdout.strip().splitlines()[-1]
+
+
+def test_bondLength_out_of_range():
+    assert run_isolated("water().bondLength(0, 7)") == "IndexError"
+
+
+def test_valenceAngle_out_of_range():
+    assert run_isolated("water().valenceAngle(0, 1, 9)") == "IndexError"
+
+
+def test_torsion_out_of_range():
+    assert run_isolated("water().torsion(0, 1, 2, 5)") == "IndexError"
+
+
+def test_alignBond_out_of_range():
+    assert run_isolated("water().alignBond(0, 9)") == "IndexError"
+
+
+def test_removeAtom_out_of_range():
+    assert run_isolated("water().removeAtom(10)") == "IndexError"
+
+
+def test_RMSD_with_different_sizes():
+    assert run_isolated("m = mk.Molecule(); m.addAtom('O', 0, 0, 0); water().RMSD(m)") == "ValueError"
+
+
+def test_matrix_element_out_of_range():
+    assert run_isolated("mk.Matrix([[1, 2], [3, 4]]).elem(5, 5)") == "IndexError"
+
+
+def test_matrix_row_out_of_range():
+    assert run_isolated("mk.Matrix([[1, 2], [3, 4]])[7]") == "IndexError"
+
+
+def test_supramolecule_molecule_out_of_range():
+    assert run_isolated("s = mk.SupraMolecule(); s.addMolecule(water()); s.getMolecule(5)") == "IndexError"
+
+
+def test_str_of_empty_molecule():
+    out = run_isolated("print(str(mk.Molecule()))")
+    assert out == "no error"
+    child = subprocess.run([sys.executable, "-c", PRELUDE + "print(str(mk.Molecule()))"], capture_output=True, text=True)
+    assert child.stdout.strip() == "Molecule with no atoms, with charge 0 and multiplicity 1"
+
+
+def test_zmatrix_of_empty_molecule(tmp_path):
+    path = tmp_path / "empty.gjf"
+    assert run_isolated(f"mk.Molecule().toGJF({str(path)!r}, zmatrix=True)") == "no error"
+    lines = path.read_text().splitlines()
+    charge_line = lines.index("0 1")
+    assert lines[charge_line + 1].strip() == ""      # no atoms after the charge/multiplicity line
+=== NEW FILE: tests/test_frame.py
+"""Tests for Molecule.alignFrame and the vector helpers rotateVector / inverseRotateVector."""
+import itertools
+import math
+
+import pytest
+
+from MoleKing import Molecule, rotateVector, inverseRotateVector
+
+TOL = 1e-9
+
+
+def ammonia_like():
+    """Non-planar, non-symmetric 4-atom molecule (chirality-sensitive)."""
+    mol = Molecule()
+    mol.addAtom("N", 0.3, -0.2, 0.1)
+    mol.addAtom("H", 1.2, 0.4, -0.3)
+    mol.addAtom("H", -0.5, 0.6, 0.2)
+    mol.addAtom("H", 0.1, -0.7, 1.0)
+    return mol
+
+
+def positions(mol):
+    return [(a.getX(), a.getY(), a.getZ()) for a in mol]
+
+
+def distance(p, q):
+    return math.dist(p, q)
+
+
+def triple_product(p0, p1, p2, p3):
+    """Signed volume spanned by p1-p0, p2-p0, p3-p0 (changes sign under reflection)."""
+    u = [p1[i] - p0[i] for i in range(3)]
+    v = [p2[i] - p0[i] for i in range(3)]
+    w = [p3[i] - p0[i] for i in range(3)]
+    return (u[0] * (v[1] * w[2] - v[2] * w[1])
+            - u[1] * (v[0] * w[2] - v[2] * w[0])
+            + u[2] * (v[0] * w[1] - v[1] * w[0]))
+
+
+AXIS_INDEX = {"x": 0, "y": 1, "z": 2}
+FRAMES = [("z", "xz"), ("z", "yz"), ("x", "xy"), ("x", "xz"), ("y", "xy"), ("y", "yz")]
+
+
+@pytest.mark.parametrize(("axis", "plane"), FRAMES)
+def test_alignFrame_places_the_three_atoms(axis, plane):
+    mol = ammonia_like()
+    mol.alignFrame(0, 1, 2, axis=axis, plane=plane)
+    a, b, c = positions(mol)[:3]
+
+    first = AXIS_INDEX[axis]
+    second = AXIS_INDEX[plane.replace(axis, "")]
+    third = 3 - first - second
+
+    assert a == pytest.approx((0.0, 0.0, 0.0), abs=TOL)
+    assert b[first] > 0
+    assert b[second] == pytest.approx(0.0, abs=TOL)
+    assert b[third] == pytest.approx(0.0, abs=TOL)
+    assert c[second] > 0
+    assert c[third] == pytest.approx(0.0, abs=TOL)
+
+
+@pytest.mark.parametrize(("axis", "plane"), FRAMES)
+def test_alignFrame_is_a_proper_rotation(axis, plane):
+    """Distances and handedness are kept (no reflection)."""
+    mol = ammonia_like()
+    before = positions(mol)
+    mol.alignFrame(1, 2, 3, axis=axis, plane=plane)
+    after = positions(mol)
+
+    for i, j in itertools.combinations(range(len(before)), 2):
+        assert distance(after[i], after[j]) == pytest.approx(distance(before[i], before[j]), abs=TOL)
+    assert triple_product(*after) == pytest.approx(triple_product(*before), abs=TOL)
+
+
+def test_alignFrame_returns_the_rotation_applied():
+    mol = ammonia_like()
+    before = positions(mol)
+    R = mol.alignFrame(2, 0, 3)
+    after = positions(mol)
+    origin = before[2]
+
+    # R is orthonormal
+    for i in range(3):
+        for j in range(3):
+            dot = sum(R[i][k] * R[j][k] for k in range(3))
+            assert dot == pytest.approx(1.0 if i == j else 0.0, abs=TOL)
+
+    # new = R * (old - r_atom1)
+    for old, new in zip(before, after):
+        shifted = [old[k] - origin[k] for k in range(3)]
+        assert rotateVector(R, shifted) == pytest.approx(list(new), abs=TOL)
+
+
+def test_alignFrame_moves_charge_points():
+    mol = ammonia_like()
+    mol.addChargePoints(2.0, 1.0, -1.0, 0.5)
+    before = positions(mol)
+    R = mol.alignFrame(0, 1, 2)
+    cp = [float(x) for x in mol.getChargePoints()[0][:3]]
+    expected = rotateVector(R, [2.0 - before[0][0], 1.0 - before[0][1], -1.0 - before[0][2]])
+    assert cp == pytest.approx(expected, abs=1e-5)   # getChargePoints prints 6 decimals
+
+
+def test_alignFrame_updates_bonds_and_keeps_topology():
+    mol = ammonia_like()
+    bonds_before = mol.getIRCBonds()
+    mol.alignFrame(0, 1, 2)
+    assert mol.getIRCBonds() == bonds_before
+
+
+@pytest.mark.parametrize(
+    ("atoms", "message"),
+    [
+        ((0, 0, 1), "must be different"),
+        ((0, 1, 4), "outside the molecule"),
+        ((-1, 1, 2), "outside the molecule"),
+    ],
+)
+def test_alignFrame_rejects_bad_atoms(atoms, message):
+    with pytest.raises(ValueError, match=message):
+        ammonia_like().alignFrame(*atoms)
+
+
+def test_alignFrame_rejects_collinear_atoms():
+    mol = Molecule()
+    mol.addAtom("C", 0.0, 0.0, 0.0)
+    mol.addAtom("O", 1.2, 0.0, 0.0)
+    mol.addAtom("O", -1.2, 0.0, 0.0)
+    with pytest.raises(ValueError, match="collinear"):
+        mol.alignFrame(0, 1, 2)
+
+
+@pytest.mark.parametrize(("axis", "plane"), [("z", "xy"), ("z", "zz"), ("x", "xyz"), ("w", "wx")])
+def test_alignFrame_rejects_bad_plane(axis, plane):
+    with pytest.raises(ValueError):
+        ammonia_like().alignFrame(0, 1, 2, axis=axis, plane=plane)
+
+
+# --- vector helpers (backlog item 2) ---
+
+def test_rotate_then_inverse_gives_back_the_vector():
+    R = ammonia_like().alignFrame(0, 1, 2)
+    field = [1.0e-3, -2.0e-4, 5.0e-4]
+    assert inverseRotateVector(R, rotateVector(R, field)) == pytest.approx(field, abs=1e-15)
+
+
+def test_field_along_bond_ends_on_the_axis():
+    """A field parallel to atom1->atom2 in the old frame points along +z after alignFrame(..., 'z')."""
+    mol = ammonia_like()
+    a, b = positions(mol)[:2]
+    bond = [b[k] - a[k] for k in range(3)]
+    norm = math.sqrt(sum(x * x for x in bond))
+    field_old = [1.0e-3 * x / norm for x in bond]
+
+    R = mol.alignFrame(0, 1, 2, axis="z", plane="xz")
+    assert rotateVector(R, field_old) == pytest.approx([0.0, 0.0, 1.0e-3], abs=1e-15)
+    assert inverseRotateVector(R, [0.0, 0.0, 1.0e-3]) == pytest.approx(field_old, abs=1e-15)
+
+
+@pytest.mark.parametrize(
+    ("R", "v"),
+    [
+        ([[1, 0, 0], [0, 1, 0]], [1, 0, 0]),
+        ([[1, 0, 0], [0, 1, 0], [0, 0, 1]], [1, 0]),
+    ],
+)
+def test_vector_helpers_reject_wrong_sizes(R, v):
+    with pytest.raises(ValueError):
+        rotateVector(R, v)
+    with pytest.raises(ValueError):
+        inverseRotateVector(R, v)
+=== NEW FILE: tests/test_input.py
+"""Tests for Molecule.toGJF: argument checks, electric field writing, and no side effects."""
+import pytest
+
+from MoleKing import Molecule
+
+
+def water():
+    mol = Molecule()
+    mol.addAtom("O", 0.0, 0.0, 0.0)
+    mol.addAtom("H", 0.96, 0.0, 0.0)
+    mol.addAtom("H", -0.24, 0.93, 0.0)
+    return mol
+
+
+def route_line(gjf_text):
+    return next(line for line in gjf_text.splitlines() if line.startswith("#"))
+
+
+# --- bondFixer (backlog item 3) ---
+
+@pytest.mark.parametrize("bond_fixer", [[0], [0, 1, 2, 3]])
+def test_bondFixer_wrong_size_raises(tmp_path, bond_fixer):
+    with pytest.raises(ValueError, match="2 or 3 atom indices"):
+        water().toGJF(str(tmp_path / "w.gjf"), zmatrix=True, bondFixer=bond_fixer)
+
+
+@pytest.mark.parametrize("bond_fixer", [[0, 3], [-1, 0]])
+def test_bondFixer_index_outside_molecule_raises(tmp_path, bond_fixer):
+    with pytest.raises(ValueError, match="outside the molecule"):
+        water().toGJF(str(tmp_path / "w.gjf"), zmatrix=True, bondFixer=bond_fixer)
+
+
+@pytest.mark.parametrize("bond_fixer", [[1, 1], [0, 1, 1], [2, 0, 2]])
+def test_bondFixer_same_atom_twice_raises(tmp_path, bond_fixer):
+    with pytest.raises(ValueError, match="different atoms"):
+        water().toGJF(str(tmp_path / "w.gjf"), zmatrix=True, bondFixer=bond_fixer)
+
+
+def test_bondFixer_two_atoms_keeps_original_output(tmp_path):
+    """Regression: Z-matrix rows written by the code before the 3-atom option (main, 0ece191)."""
+    mol = Molecule()
+    for symbol, x, y, z in [("C", -3.891, 0.484, 0.0), ("H", -3.505, 0.967, 0.872),
+                            ("H", -4.961, 0.518, 0.019), ("H", -3.567, -0.536, -0.016),
+                            ("O", -3.414, 1.158, -1.168), ("H", -3.760, 0.723, -1.951)]:
+        mol.addAtom(symbol, x, y, z)
+    out = tmp_path / "methanol.gjf"
+    mol.toGJF(str(out), zmatrix=True, bondFixer=[4, 5])
+    lines = out.read_text().splitlines()
+    start = lines.index("0 1") + 1
+    expected = [
+        "O",
+        "H 1 0.960224",
+        "C 1 1.430395 2 109.403934",
+        "H 1 2.050942 2 138.842891 3 0.059604",
+        "H 2 2.316317 3 27.436027 4 -124.915828",
+        "H 3 1.070342 4 109.479975 5 -119.934836",
+    ]
+    assert [" ".join(line.split()) for line in lines[start:start + 6]] == expected
+
+
+def test_bondFixer_three_atoms_sets_zmatrix_order(tmp_path):
+    out = tmp_path / "w.gjf"
+    water().toGJF(str(out), zmatrix=True, bondFixer=[1, 2, 0])
+    lines = out.read_text().splitlines()
+    charge_line = lines.index("0 1")
+    symbols = [lines[charge_line + k].split()[0] for k in (1, 2, 3)]
+    assert symbols == ["H", "H", "O"]
+    # third row: bonded to Z-matrix atom 1 (input atom 1), angle with atom 2 (input atom 2)
+    third = lines[charge_line + 3].split()
+    assert third[1] == "1" and third[3] == "2"
+
+
+def test_bondFixer_puts_fixed_atoms_first(tmp_path):
+    out = tmp_path / "w.gjf"
+    water().toGJF(str(out), zmatrix=True, bondFixer=[2, 0])
+    lines = out.read_text().splitlines()
+    charge_line = lines.index("0 1")
+    assert lines[charge_line + 1].split()[0] == "H"
+    assert lines[charge_line + 2].split()[0] == "O"
+
+
+# --- electric field (backlog items 5 and 6) ---
+
+def test_field_adds_field_read_and_nosymm(tmp_path):
+    out = tmp_path / "w.gjf"
+    water().toGJF(str(out), zmatrix=True, EField=[0.001, 0.0, 0.0])
+    route = route_line(out.read_text())
+    assert "Field=Read" in route
+    assert "NoSymm" in route
+
+
+@pytest.mark.parametrize("keyword", ["nosymm", "NOSYMM", "Symmetry=None"])
+def test_field_does_not_repeat_nosymm(tmp_path, keyword):
+    out = tmp_path / "w.gjf"
+    water().toGJF(str(out), addKeywords=keyword, zmatrix=True, EField=[0.001, 0.0, 0.0])
+    assert "NoSymm" not in route_line(out.read_text())
+
+
+def test_no_field_no_nosymm(tmp_path):
+    out = tmp_path / "w.gjf"
+    water().toGJF(str(out))
+    route = route_line(out.read_text())
+    assert "NoSymm" not in route
+    assert "Field=Read" not in route
+
+
+def test_field_written_in_scientific_notation(tmp_path):
+    out = tmp_path / "w.gjf"
+    water().toGJF(str(out), zmatrix=True, EField=[1.0e-4, -2.5e-9, 0.0])
+    last = [line for line in out.read_text().splitlines() if line.strip()][-1]
+    assert last.split() == ["1.00000000e-04", "-2.50000000e-09", "0.00000000e+00"]
+
+
+@pytest.mark.parametrize("field", [[0.001], [0.001, 0.0], [0.001, 0.0, 0.0, 0.0]])
+def test_field_wrong_size_raises(tmp_path, field):
+    with pytest.raises(ValueError, match="3 components"):
+        water().toGJF(str(tmp_path / "w.gjf"), EField=field)
+
+
+# --- no side effects on the caller's molecule ---
+
+def test_toGJF_does_not_modify_molecule(tmp_path):
+    mol = water()
+    before = [(a.getAtomicSymbol(), a.getX(), a.getY(), a.getZ()) for a in mol]
+    mol.toGJF(str(tmp_path / "w.gjf"), charge=1, multiplicity=2, zmatrix=True, bondFixer=[2, 0])
+    after = [(a.getAtomicSymbol(), a.getX(), a.getY(), a.getZ()) for a in mol]
+    assert after == before
+    assert mol.getCharge() == 0
+    assert mol.getMultiplicity() == 1
+
+
+def test_toGJF_still_writes_requested_charge_and_multiplicity(tmp_path):
+    out = tmp_path / "w.gjf"
+    water().toGJF(str(out), charge=1, multiplicity=2)
+    assert "1 2" in out.read_text().splitlines()
+
+
+def test_cartesian_field_has_no_zmatrix_warning(tmp_path, capfd):
+    """Item 4: Cartesian + field is valid (NoSymm keeps the input frame); no Z-matrix warning."""
+    water().toGJF(str(tmp_path / "w.gjf"), addKeywords="Opt", EField=[0.001, 0.0, 0.0])
+    assert "zmatrix" not in capfd.readouterr().out
+=== NEW FILE: tests/test_periodic.py
+"""Element lookup: unknown elements are rejected, symbols are matched regardless of case."""
+import os
+
+import pytest
+
+from MoleKing import Atom, Molecule, PeriodicTable, Psi4OUTfile
+
+TESTS = os.path.dirname(os.path.abspath(__file__))
+
+
+def test_unknown_symbol_raises():
+    with pytest.raises(ValueError, match="Xx"):
+        Atom("Xx", 0.0, 0.0, 0.0)
+
+
+def test_unknown_atomic_number_raises():
+    with pytest.raises(ValueError, match="200"):
+        Atom(200, 0.0, 0.0, 0.0)
+
+
+def test_unknown_symbol_in_addAtom_raises():
+    with pytest.raises(ValueError):
+        Molecule().addAtom("Qq", 0.0, 0.0, 0.0)
+
+
+@pytest.mark.parametrize(("given", "symbol", "number"), [("BR", "Br", 35), ("cl", "Cl", 17), ("c", "C", 6), ("Fe", "Fe", 26)])
+def test_symbol_case_is_normalised(given, symbol, number):
+    atom = Atom(given, 0.0, 0.0, 0.0)
+    assert atom.getAtomicSymbol() == symbol
+    assert atom.getAtomicNumber() == number
+    assert atom.getAtomicMass() > 0
+
+
+def test_atom_from_number_has_symbol_and_mass():
+    atom = Atom(8, 0.0, 0.0, 0.0)
+    assert atom.getAtomicSymbol() == "O"
+    assert atom.getAtomicMass() == pytest.approx(15.999, abs=0.01)
+
+
+def test_psi4_bromine_atoms_have_mass():
+    """Psi4 prints 'BR'; the four Br atoms must count in the molecular mass (~938 g/mol)."""
+    mol = Psi4OUTfile(os.path.join(TESTS, "MK_Test.out")).getMolecule()
+    assert mol.getMM() > 900
+
+
+def test_python_periodic_table_still_works():
+    table = PeriodicTable()
+    assert table.getAtomicNumber("C") == 6
+    assert table.getSymbol(6) == "C"
+    assert table.getAtomicMass("C") == pytest.approx(12.011, abs=0.01)
+=== NEW FILE: tests/test_point.py
+"""Point: Cartesian storage with spherical coordinates computed on demand, and direct transforms."""
+import math
+import subprocess
+import sys
+
+import pytest
+
+from MoleKing import Point, SphericalCoords, Vector3D
+
+
+def test_spherical_coordinates_on_demand():
+    r = math.sqrt(14.0)
+    expected = [r, math.degrees(math.acos(3.0 / r)), math.degrees(math.atan2(2.0, 1.0))]
+    assert Point(1.0, 2.0, 3.0).getCoords("s") == pytest.approx(expected, abs=1e-12)
+    assert SphericalCoords(1.0, 2.0, 3.0, "c").toSpherical() == pytest.approx(expected, abs=1e-12)
+
+
+@pytest.mark.parametrize("xyz", [(1.0, -1.0, 0.0), (-2.0, -0.5, 1.0), (0.3, -4.0, -2.0)])
+def test_spherical_round_trip_for_negative_y(xyz):
+    """phi must keep the sign of y (old acos formula folded y<0 onto y>0)."""
+    sph = Point(*xyz).getCoords("s")
+    assert 180.0 < sph[2] < 360.0
+    assert SphericalCoords(*sph, "s").toCartesian() == pytest.approx(list(xyz), abs=1e-12)
+    p = Point(*sph, "s")
+    assert p.getCoords("c") == pytest.approx(list(xyz), abs=1e-12)
+
+
+def test_spherical_input_is_kept():
+    p = Point(2.0, 90.0, 270.0, "s")
+    assert p.getCoords("c") == pytest.approx([0.0, -2.0, 0.0], abs=1e-12)
+    assert p.getCoords("s") == pytest.approx([2.0, 90.0, 270.0], abs=1e-12)
+
+
+def test_setCoord_radius_scales_distance():
+    p = Point(1.0, 2.0, 2.0)               # r = 3
+    p.setCoord("r", 6.0)
+    assert p.getCoords("c") == pytest.approx([2.0, 4.0, 4.0], abs=1e-12)
+
+
+def test_setCoord_cartesian_component():
+    p = Point(1.0, 2.0, 3.0)
+    p.setCoord("y", -5.0)
+    assert p.getCoords("c") == [1.0, -5.0, 3.0]
+
+
+def test_rotation_about_z():
+    p = Point(1.0, 0.0, 0.0)
+    p.rotation3D(90.0, Vector3D([0.0, 0.0, 1.0]))
+    assert p.getCoords("c") == pytest.approx([0.0, 1.0, 0.0], abs=1e-12)
+
+
+def test_rotation_about_tilted_axis_keeps_projection():
+    axis = [1.0 / math.sqrt(3.0)] * 3
+    p = Point(1.0, 0.0, 0.0)
+    p.rotation3D(120.0, Vector3D(axis))      # 120 deg about (1,1,1) permutes the axes
+    assert p.getCoords("c") == pytest.approx([0.0, 1.0, 0.0], abs=1e-12)
+
+
+def test_translation_is_exact():
+    p = Point(1.0, 2.0, 3.0)
+    p.translation(Vector3D([0.5, -1.0, 2.0]))
+    assert p.getCoords("c") == [1.5, 1.0, 5.0]
+
+
+def test_default_point_is_origin():
+    assert Point().getCoords("c") == [0.0, 0.0, 0.0]
+
+
+def test_setCoord_unknown_name_raises_instead_of_exiting():
+    """Run in a child process: the old code called exit() and killed the interpreter."""
+    code = (
+        "import MoleKing as mk\n"
+        "try:\n"
+        "    mk.Point(1, 2, 3).setCoord('q', 1.0)\n"
+        "except ValueError:\n"
+        "    print('ValueError')\n"
+    )
+    child = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    assert child.stdout.strip() == "ValueError"
+=== NEW FILE: tests/test_topology.py
+"""Bonds, angles and dihedrals: same results as the original code, and fast for large molecules."""
+import itertools
+import math
+import time
+
+import pytest
+
+from MoleKing import Molecule, PeriodicTable
+
+
+def water_box(n_atoms):
+    """Grid of water molecules 3.1 A apart (same generator as perf_audit/bench.py)."""
+    n_mol = max(1, n_atoms // 3)
+    side = math.ceil(n_mol ** (1 / 3))
+    mol = Molecule()
+    k = 0
+    for i, j, l in itertools.product(range(side), repeat=3):
+        if k == n_mol:
+            break
+        x, y, z = 3.1 * i, 3.1 * j, 3.1 * l
+        mol.addAtom("O", x, y, z)
+        mol.addAtom("H", x + 0.96, y, z)
+        mol.addAtom("H", x - 0.24, y + 0.93, z)
+        k += 1
+    return mol
+
+
+def alkane(n_atoms):
+    """Zig-zag linear alkane with about n_atoms atoms (same generator as perf_audit/bench.py)."""
+    n_c = max(2, (n_atoms - 2) // 3)
+    mol = Molecule()
+    for i in range(n_c):
+        s = 1 if i % 2 == 0 else -1
+        cx, cy = 1.25 * i, 0.45 * s
+        mol.addAtom("C", cx, cy, 0.0)
+        mol.addAtom("H", cx, cy + 0.63 * s, 0.89)
+        mol.addAtom("H", cx, cy + 0.63 * s, -0.89)
+    mol.addAtom("H", -1.09, 0.45, 0.0)
+    last = n_c - 1
+    mol.addAtom("H", 1.25 * last + 1.09, 0.45 * (1 if last % 2 == 0 else -1), 0.0)
+    return mol
+
+
+def oracle_bonds(mol, ratio=1.3):
+    """Independent reference: pairs i<j with distance <= ratio * (r_i + r_j), in i-then-j order."""
+    table = PeriodicTable()
+    atoms = [(a.getAtomicSymbol(), a.getX(), a.getY(), a.getZ()) for a in mol]
+    bonds = []
+    for i, j in itertools.combinations(range(len(atoms)), 2):
+        si, *pi = atoms[i]
+        sj, *pj = atoms[j]
+        if math.dist(pi, pj) <= ratio * (table.getCovalentRadii(si) + table.getCovalentRadii(sj)):
+            bonds.append([i, j])
+    return bonds
+
+
+@pytest.mark.parametrize("make", [water_box, alkane])
+def test_bonds_match_reference(make):
+    mol = make(90)
+    assert mol.getIRCBonds() == oracle_bonds(mol)
+
+
+def test_small_molecule_topology_unchanged():
+    """Values produced by the original build (main 0ece191)."""
+    mol = Molecule()
+    for s, x, y, z in [("C", 0, 0, 0), ("H", 0, 0, 1), ("H", 0, 1, 0), ("O", 1, 0, 0), ("H", 2, 0, 0)]:
+        mol.addAtom(s, x, y, z)
+    assert mol.getIRCBonds() == [[0, 1], [0, 2], [0, 3], [3, 4]]
+    assert mol.getIRCAngles() == [[1, 0, 2], [1, 0, 3], [2, 0, 3], [0, 3, 4]]
+    assert mol.getIRCDihedrals() == [[1, 0, 3, 4], [2, 0, 3, 4]]
+
+
+def test_propane_topology_unchanged():
+    """Values produced by the original build (main 0ece191) for the 11-atom alkane."""
+    mol = alkane(11)
+    assert mol.getIRCAngles() == [
+        [1, 0, 2], [1, 0, 3], [1, 0, 9], [2, 0, 3], [2, 0, 9], [3, 0, 9], [0, 3, 4], [0, 3, 5], [0, 3, 6],
+        [4, 3, 5], [4, 3, 6], [5, 3, 6], [3, 6, 7], [3, 6, 8], [3, 6, 10], [7, 6, 8], [7, 6, 10], [8, 6, 10]]
+    assert mol.getIRCDihedrals() == [
+        [1, 0, 3, 4], [1, 0, 3, 5], [1, 0, 3, 6], [2, 0, 3, 4], [2, 0, 3, 5], [2, 0, 3, 6],
+        [9, 0, 3, 4], [9, 0, 3, 5], [9, 0, 3, 6], [0, 3, 6, 7], [0, 3, 6, 8], [0, 3, 6, 10],
+        [4, 3, 6, 7], [4, 3, 6, 8], [4, 3, 6, 10], [5, 3, 6, 7], [5, 3, 6, 8], [5, 3, 6, 10]]
+
+
+def test_bonds_of_3000_atoms_are_fast():
+    mol = water_box(3000)
+    start = time.perf_counter()
+    mol.getIRCBonds()
+    assert time.perf_counter() - start < 0.2
+
+
+def test_zmatrix_of_3000_atoms_is_fast(tmp_path):
+    """The Z-matrix writer does not need bonds/angles/dihedrals."""
+    mol = alkane(3000)
+    start = time.perf_counter()
+    mol.toGJF(str(tmp_path / "big.gjf"), zmatrix=True)
+    assert time.perf_counter() - start < 0.1

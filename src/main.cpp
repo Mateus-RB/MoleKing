@@ -28,6 +28,7 @@
 #include "myMath/Vectors.hpp"
 #include "outputProcess/G16Process.hpp"
 #include "outputProcess/Psi4Process.hpp"
+#include "myMath/Frame.hpp"
 #include "outputProcess/OrcaProcess.hpp"
 #include "chemicalUnits/pov.cpp"
 #include "chemicalUnits/pov.hpp"
@@ -38,7 +39,10 @@ using namespace std;
 #include <pybind11/pytypes.h>
 namespace py = pybind11;
 PYBIND11_MODULE(MoleKing, m) {
-    
+
+    m.def("rotateVector", &rotateVector, py::arg("R"), py::arg("v"), "Returns R * v: a vector (e.g. a field) from the old frame into the frame produced by Molecule.alignFrame.");
+    m.def("inverseRotateVector", &inverseRotateVector, py::arg("R"), py::arg("v"), "Returns R^T * v: a vector from the alignFrame frame back into the old frame.");
+
     py::class_<PeriodicTable>(m, "PeriodicTable", "This class creates a virtual Periodic Table.")
         .def(py::init())
         .def("getAtomicNumber", &PeriodicTable::getAtomicNumber)
@@ -49,7 +53,7 @@ PYBIND11_MODULE(MoleKing, m) {
         .def("getConversion", &PeriodicTable::getConversion)
         .def("getColor", &PeriodicTable::getColor);
     
-    py::class_<Atom>(m, "Atom", "This class creates a atom variable type allowing for the usage in python like a primitive type.")
+    py::class_<Atom, std::shared_ptr<Atom>>(m, "Atom", "This class creates a atom variable type allowing for the usage in python like a primitive type.")
         .def(py::init<int, double, double, double, double, bool>(), py::arg("atomicNumber"), py::arg("xPos"), py::arg("yPos"), py::arg("zPos"), py::arg("atomicCharge") = 0.0, py::arg("freezeCode_") = 0)
         .def(py::init<string, double, double, double, double, bool>(), py::arg("atomicSymbol"), py::arg("xPos"), py::arg("yPos"), py::arg("zPos"), py::arg("atomicCharge") = 0.0, py::arg("freezeCode_") = 0)
         .def("getAtomicMass", &Atom::getAtomicMass)
@@ -108,7 +112,8 @@ PYBIND11_MODULE(MoleKing, m) {
         .def("removeAtom", (void (Molecule::*)(int)) &Molecule::removeAtom)
         .def("removeAtom", (void (Molecule::*)(Atom)) &Molecule::removeAtom)
         .def("getAtom", &Molecule::getAtom, py::arg("number")=0, py::arg("symbol")=0)
-        .def("__getitem__", &Molecule::getAtomObj, py::return_value_policy::reference)
+        // Shared handle: the Python Atom co-owns the atom, so it stays valid when the molecule changes.
+        .def("__getitem__", &Molecule::getAtomPtr)
         .def("__str__", &Molecule::toStr)
         .def("setCharge", &Molecule::setCharge)
         .def("getCharge", &Molecule::getCharge)
@@ -117,7 +122,7 @@ PYBIND11_MODULE(MoleKing, m) {
         .def("__lt__", &Molecule::operator<)
         .def("__gt__", &Molecule::operator>)
         .def("__len__", &Molecule::getSize)
-        .def("__iter__", [](Molecule &mol) {return py::make_iterator(mol.begin(), mol.end());}, py::keep_alive<0, 1>())
+        // No __iter__: Python iterates with __getitem__(0), (1), ... until IndexError, always bounds-checked.
         .def("setMultiplicity", &Molecule::setMultiplicity)
         .def("setVDWRatio", &Molecule::setVDWRatio)
         .def("getVDWRatio", &Molecule::getVDWRatio)
@@ -145,6 +150,7 @@ PYBIND11_MODULE(MoleKing, m) {
         .def("toGJF", &Molecule::toGJF, py::arg("fileName") = "MK_Molecule.gjf", py::arg("method") = "B3LYP", py::arg("basis") = "6-311g(d)", py::arg("addKeywords") = "", py::arg("midKeywords") = "", py::arg("endKeywords") = "", py::arg("charge") = 0, py::arg("multiplicity") = 1, py::arg("zmatrix") = 0, py::arg("EField") = vector<double> {}, py::arg("bondFixer") = vector<int> {}, py::arg("modHF") = -1, py::arg("mem") = 4, py::arg("procs") = 1)
         .def("alignMolecule", &Molecule::alignMolecule, py::arg("axis") = 'x')
         .def("alignBond", &Molecule::alignBond, py::arg("atom1"), py::arg("atom2"), py::arg("axis") = 'x')
+        .def("alignFrame", &Molecule::alignFrame, py::arg("atom1"), py::arg("atom2"), py::arg("atom3"), py::arg("axis") = 'z', py::arg("plane") = "xz", "Atom1 to the origin, atom1->atom2 along +axis, atom3 in plane on the positive side. Returns the rotation matrix R (new = R * (old - r_atom1)).")
         .def("getMM", &Molecule::getMolecularMass);
 
     py::class_<SupraMolecule>(m, "SupraMolecule", "This class creates a set of molecules variable type allowing for the usage in python like a primitive type.")

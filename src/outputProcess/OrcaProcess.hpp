@@ -37,7 +37,7 @@ private:
 
     //* Constants
 
-    PeriodicTable pt;
+    const PeriodicTable& pt = PeriodicTable::shared();   // shared read-only table
 
     //* istringstream
 

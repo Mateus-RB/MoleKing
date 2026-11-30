@@ -38,7 +38,7 @@ private:
     //* Constants
 
     //periodic table from PeriodicTable class
-    PeriodicTable pt;
+    const PeriodicTable& pt = PeriodicTable::shared();   // shared read-only table
 
     // const double k_B = 1.3806503E-23;                    // Boltzmann (J/K)
     // const double h = 6.62607004E-34;                     // Planck (J*s)

@@ -1,0 +1,82 @@
+MoleKing from: /home/lmsc/micromamba/envs/mk-dev/lib/python3.12/site-packages/MoleKing.cpython-312-x86_64-linux-gnu.so
+Molecule.addAtom (build)         N=   30         0.050 ms
+Molecule.addAtom (build)         N=  300         0.422 ms
+Molecule.addAtom (build)         N= 3000         4.374 ms
+Atom(symbol) x N                 N=   30         0.088 ms
+Atom(symbol) x N                 N=  300         0.784 ms
+Atom(symbol) x N                 N= 3000         7.473 ms
+iterate + getX/Y/Z               N=   30         0.087 ms
+iterate + getX/Y/Z               N=  300         0.692 ms
+iterate + getX/Y/Z               N= 3000         8.259 ms
+__getitem__ x N                  N=   30         0.058 ms
+__getitem__ x N                  N=  300         0.478 ms
+__getitem__ x N                  N= 3000         4.648 ms
+getMassCenter                    N=   30         0.009 ms
+getMassCenter                    N=  300         0.016 ms
+getMassCenter                    N= 3000         0.068 ms
+moveMassCenter                   N=   30         0.006 ms
+moveMassCenter                   N=  300         0.017 ms
+moveMassCenter                   N= 3000         0.119 ms
+translation                      N=   30         0.007 ms
+translation                      N=  300         0.017 ms
+translation                      N= 3000         0.057 ms
+spinMolecule(axis)               N=   30         0.007 ms
+spinMolecule(axis)               N=  300         0.019 ms
+spinMolecule(axis)               N= 3000         0.136 ms
+alignMolecule                    N=   30         0.011 ms
+alignMolecule                    N=  300         0.033 ms
+alignMolecule                    N= 3000         0.242 ms
+alignBond                        N=   30         0.006 ms
+alignBond                        N=  300         0.020 ms
+alignBond                        N= 3000         0.159 ms
+alignFrame                       N=   30         0.005 ms
+alignFrame                       N=  300         0.013 ms
+alignFrame                       N= 3000         0.098 ms
+getMM                            N=   30         0.003 ms
+getMM                            N=  300         0.004 ms
+getMM                            N= 3000         0.014 ms
+getMolecule (strings)            N=   30         0.031 ms
+getMolecule (strings)            N=  300         0.277 ms
+getMolecule (strings)            N= 3000         3.555 ms
+__str__                          N=   30         0.005 ms
+__str__                          N=  300         0.011 ms
+__str__                          N= 3000         0.063 ms
+copy                             N=   30         0.010 ms
+copy                             N=  300         0.048 ms
+copy                             N= 3000         0.610 ms
+== (self)                        N=   30         0.009 ms
+== (self)                        N=  300         0.052 ms
+== (self)                        N= 3000         0.635 ms
+RMSD(self copy)                  N=   30         0.025 ms
+RMSD(self copy)                  N=  300         0.150 ms
+RMSD(self copy)                  N= 3000         1.957 ms
+getIRCBonds (water box)          N=   30         0.013 ms
+getIRCBonds (water box)          N=  300         0.212 ms
+getIRCBonds (water box)          N= 3000        14.857 ms
+getIRCDihedrals (alkane)         N=   30         0.032 ms
+getIRCDihedrals (alkane)         N=  300         0.796 ms
+getIRCDihedrals (alkane)         N= 3000        67.107 ms
+bondLength x N                   N=   30         0.018 ms
+bondLength x N                   N=  300         0.136 ms
+bondLength x N                   N= 3000         1.551 ms
+toXYZ                            N=   30         0.126 ms
+toXYZ                            N=  300         0.729 ms
+toXYZ                            N= 3000         7.067 ms
+toGJF cartesian                  N=   30         0.136 ms
+toGJF cartesian                  N=  300         0.713 ms
+toGJF cartesian                  N= 3000         7.185 ms
+toGJF zmatrix (alkane)           N=   30         0.191 ms
+toGJF zmatrix (alkane)           N=  300         1.315 ms
+toGJF zmatrix (alkane)           N= 3000        15.567 ms
+removeElement('H')               N=   30         0.012 ms
+removeElement('H')               N=  300         0.051 ms
+removeElement('H')               N= 3000         0.612 ms
+PovRay                           N=   30         0.183 ms
+PovRay                           N=  300         1.138 ms
+PovRay                           N= 3000        11.359 ms
+G16LOGfile MK_test1.log                  1.975 ms
+G16LOGfile MK_link.log                   1.118 ms
+G16LOGfile MK_polar.log                 14.800 ms
+G16LOGfile MK_Thermo.log                 1.886 ms
+G16LOGfile MK_orbitals.log               0.804 ms
+Psi4OUTfile MK_Test.out                   0.375 ms

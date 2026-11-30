@@ -35,7 +35,7 @@ private:
     double setAtomicRadii(string atomicSymbol);
     string setAtomicColor(string atomicSymbol);
     Molecule mol;
-    PeriodicTable PT;
+    const PeriodicTable& PT = PeriodicTable::shared();   // shared read-only table
 
     double maxDist;
 

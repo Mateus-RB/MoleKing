@@ -14,6 +14,7 @@
 
 
 #include "PeriodicTable.hpp"
+#include <cctype>
 
 PeriodicTable::PeriodicTable(){
     //Atomic number table
@@ -532,59 +533,89 @@ PeriodicTable::~PeriodicTable(){
     this->ConversionMap.clear();
 };   
 
-int PeriodicTable::getAtomicNumber(string symbol){
-    return this->symbolMap[symbol];
+const PeriodicTable& PeriodicTable::shared(){
+    // Function-local static: created the first time shared() is called, then reused
+    // (C++11 guarantees this initialisation happens once, also with threads).
+    static const PeriodicTable table;
+    return table;
 };
 
-double PeriodicTable::getConstant(string constantName){
-    if (this->ConstantMap.find(constantName) == this->ConstantMap.end()){
-        std::string msg = "Constant '" + constantName + "' not found. Available constants: ";
+string PeriodicTable::normalizeSymbol(const string& symbol){
+    string result = symbol;
+    for (size_t i = 0; i < result.size(); i++){
+        result[i] = (i == 0) ? toupper(result[i]) : tolower(result[i]);
+    };
+    return result;
+};
+
+string PeriodicTable::canonicalSymbol(const string& symbol) const{
+    if (this->symbolMap.find(symbol) != this->symbolMap.end()){
+        return symbol;
+    };
+    return normalizeSymbol(symbol);
+};
+
+// map::find instead of map[...]: operator[] silently inserts missing keys (a write),
+// which also hid unknown elements behind the value 0.
+
+int PeriodicTable::getAtomicNumber(const string& symbol) const{
+    auto it = this->symbolMap.find(this->canonicalSymbol(symbol));
+    if (it == this->symbolMap.end()){
+        throw invalid_argument("Unknown element symbol '" + symbol + "'.");
+    };
+    return it->second;
+};
+
+string PeriodicTable::getSymbol(int atomicNumber) const{
+    for (auto it = this->symbolMap.begin(); it != this->symbolMap.end(); ++it){
+        if (it->second == atomicNumber){
+            return it->first;
+        };
+    };
+    throw invalid_argument("Unknown atomic number " + to_string(atomicNumber) + ".");
+};
+
+double PeriodicTable::getAtomicMass(const string& symbol) const{
+    auto it = this->massMap.find(this->canonicalSymbol(symbol));
+    return (it == this->massMap.end()) ? 0.0 : it->second;
+};
+
+double PeriodicTable::getCovalentRadii(const string& symbol) const{
+    auto it = this->radiiMap.find(this->canonicalSymbol(symbol));
+    return (it == this->radiiMap.end()) ? 0.0 : it->second;
+};
+
+string PeriodicTable::getColor(const string& symbol) const{
+    auto it = this->ColorMap.find(this->canonicalSymbol(symbol));
+    return (it == this->ColorMap.end()) ? "" : it->second;
+};
+
+double PeriodicTable::getConstant(const string& constantName) const{
+    auto it = this->ConstantMap.find(constantName);
+    if (it == this->ConstantMap.end()){
+        string msg = "Constant '" + constantName + "' not found. Available constants: ";
         bool first = true;
         for (const auto &p : this->ConstantMap){
             if (!first) msg += ", ";
             msg += p.first;
             first = false;
-        }
-        throw std::runtime_error(msg);
+        };
+        throw runtime_error(msg);
     };
-
-    return this->ConstantMap[constantName];
+    return it->second;
 };
 
-double PeriodicTable::getConversion(string conversionName){
-    if (this->ConversionMap.find(conversionName) == this->ConversionMap.end()){
-        std::string msg = "Conversion '" + conversionName + "' not found. Available conversions: ";
+double PeriodicTable::getConversion(const string& conversionName) const{
+    auto it = this->ConversionMap.find(conversionName);
+    if (it == this->ConversionMap.end()){
+        string msg = "Conversion '" + conversionName + "' not found. Available conversions: ";
         bool first = true;
         for (const auto &p : this->ConversionMap){
             if (!first) msg += ", ";
             msg += p.first;
             first = false;
-        }
-        throw std::runtime_error(msg);
-    };
-    return this->ConversionMap[conversionName];
-};
-
-double PeriodicTable::getAtomicMass(string symbol){
-    return this->massMap[symbol];
-};
-
-double PeriodicTable::getCovalentRadii(string symbol){
-    return this->radiiMap[symbol];
-};
-
-string PeriodicTable::getColor(string symbol){
-    return this->ColorMap[symbol];
-};
-
-string PeriodicTable::getSymbol(int atomicNumber){
-    string target = "";
-    for (map<string, int>::iterator it=this->symbolMap.begin(); it!=this->symbolMap.end(); ++it){
-        if (it->second == atomicNumber){
-            return it->first;
         };
+        throw runtime_error(msg);
     };
-    return target;
-
+    return it->second;
 };
-

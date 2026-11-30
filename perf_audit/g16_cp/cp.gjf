@@ -1,0 +1,14 @@
+%nprocshared=2
+%mem=1GB
+#p HF/STO-3G Counterpoise=2
+
+water dimer counterpoise
+
+0 1 0 1 0 1
+O(Fragment=1)   0.000000   0.000000   0.000000
+H(Fragment=1)   0.960000   0.000000   0.000000
+H(Fragment=1)  -0.240000   0.930000   0.000000
+O(Fragment=2)   2.900000   0.000000   0.000000
+H(Fragment=2)   3.200000   0.900000   0.000000
+H(Fragment=2)   3.200000  -0.450000   0.780000
+

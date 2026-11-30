@@ -37,13 +37,27 @@ class PeriodicTable{
     public:
     PeriodicTable();
     ~PeriodicTable();
-    int getAtomicNumber(string symbol);
-    double getAtomicMass(string symbol);
-    string getSymbol(int atomicNumber);
-    double getCovalentRadii(string symbol);
-    double getConstant(string constantName);
-    double getConversion(string conversionName);
-    string getColor(string symbol);
+
+    // One table shared by all of MoleKing's C++ code: built once (on first use), then only read.
+    // Building a table costs ~500 map insertions, so creating one per atom was the main cost.
+    static const PeriodicTable& shared();
+
+    // "bR" -> "Br": element symbols are matched regardless of case (Psi4 prints "BR").
+    static string normalizeSymbol(const string& symbol);
+
+    // Spelling used as table key: the symbol itself if the table has it exactly
+    // (e.g. the lowercase "dice_ghost_label"), otherwise normalizeSymbol(symbol).
+    string canonicalSymbol(const string& symbol) const;
+
+    // Lookups only read the maps (const). Unknown symbols/numbers throw invalid_argument
+    // (ValueError in Python) in getAtomicNumber and getSymbol; the other getters return 0 / "".
+    int getAtomicNumber(const string& symbol) const;
+    double getAtomicMass(const string& symbol) const;
+    string getSymbol(int atomicNumber) const;
+    double getCovalentRadii(const string& symbol) const;
+    double getConstant(const string& constantName) const;
+    double getConversion(const string& conversionName) const;
+    string getColor(const string& symbol) const;
 };
 
 #endif /* PeriodicTable_hpp */

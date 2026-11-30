@@ -17,26 +17,10 @@
 
 // Point class //
 
-Point::Point(){};
+Point::Point(){};   // x = y = z = 0 (default member values)
 
 Point::Point(double coord1, double coord2, double coord3, char typeCoord){
-    if (typeCoord == 'c'){
-        this->x = coord1;
-        this->y = coord2;
-        this->z = coord3;
-        vector<double> temp = SphericalCoords(this->x, this->y, this->z, 'c').toSpherical();
-        this->radius = temp[0];
-        this->tetha = temp[1];
-        this->phi = temp[2];
-    } else {
-        this->radius = coord1;
-        this->tetha = coord2;
-        this->phi = coord3;
-        vector<double> temp = SphericalCoords(this->radius, this->tetha, this->phi, 's').toCartesian();
-        this->x = temp[0];
-        this->y = temp[1];
-        this->z = temp[2];
-    };
+    this->setPoint(coord1, coord2, coord3, typeCoord);
 };
 
 void Point::setPoint(double coord1, double coord2, double coord3, char typeCoord){
@@ -44,88 +28,41 @@ void Point::setPoint(double coord1, double coord2, double coord3, char typeCoord
         this->x = coord1;
         this->y = coord2;
         this->z = coord3;
-        vector<double> temp = SphericalCoords(this->x, this->y, this->z, 'c').toSpherical();
-        this->radius = temp[0];
-        this->tetha = temp[1];
-        this->phi = temp[2];
     } else {
-        this->radius = coord1;
-        this->tetha = coord2;
-        this->phi = coord3;
-        vector<double> temp = SphericalCoords(this->radius, this->tetha, this->phi, 's').toCartesian();
+        // (radius, polar angle, azimuthal angle) in degrees -> Cartesian
+        vector<double> temp = SphericalCoords(coord1, coord2, coord3, 's').toCartesian();
         this->x = temp[0];
         this->y = temp[1];
         this->z = temp[2];
     };
 };
 
-Point::~Point(){
-    this->x = 0.0;
-    this->y = 0.0;
-    this->z = 0.0;
-    this->radius = 0.0;
-    this->tetha = 0.0;
-    this->phi =  0.0;
-};
+Point::~Point(){};
 
 bool Point::operator==(Point point2){
-    bool value;
-    if (this->x == point2.getCoords('c')[0]){
-        if (this->y == point2.getCoords('c')[1]){
-            if (this->z == point2.getCoords('c')[2]){
-                value = 1;
-            } else {
-                value = 0;
-            };
-        } else {
-            value = 0;
-        };
-    } else {
-        value = 0;
-    };
-    return value;
+    return this->x == point2.x && this->y == point2.y && this->z == point2.z;
 };
 
 void Point::setCoords(vector <double> newValues, char typeCoord = 'c' /* 'c' for cartesian coordinates, 's' for spherical*/){
-    if(typeCoord == 'c'){
-        this->x = newValues[0];
-        this->y = newValues[1];
-        this->z = newValues[2];
-        vector<double> temp = SphericalCoords(this->x, this->y, this->z, 'c').toSpherical();
-        this->radius = temp[0];
-        this->tetha = temp[1];
-        this->phi = temp[2];
-    } else {
-        this->radius = newValues[0];
-        this->tetha = newValues[1];
-        this->phi = newValues[2];
-        vector<double> temp = SphericalCoords(this->radius, this->tetha, this->phi, 's').toCartesian();
-        this->x = temp[0];
-        this->y = temp[1];
-        this->z = temp[2];
-    };
+    this->setPoint(newValues[0], newValues[1], newValues[2], typeCoord);
 };
 
 void Point::setCoord(char coordName, double newValue){
-    if(coordName == 'x'){
+    if (coordName == 'x'){
         this->x = newValue;
     } else if (coordName == 'y'){
         this->y = newValue;
-    } else if(coordName == 'z'){
+    } else if (coordName == 'z'){
         this->z = newValue;
-    } else if(coordName == 'r'){
-        this->radius = newValue;
-    } else if(coordName == 't'){
-        this->tetha = newValue;
-    } else if(coordName == 'p'){
-        this->phi = newValue;
+    } else if (coordName == 'r' || coordName == 't' || coordName == 'p'){
+        // Change one spherical component: current (r, theta, phi), replace one, convert back.
+        vector<double> s = this->getCoords('s');
+        int k = (coordName == 'r') ? 0 : (coordName == 't') ? 1 : 2;
+        s[k] = newValue;
+        this->setPoint(s[0], s[1], s[2], 's');
     } else {
-        exit (EXIT_FAILURE);
-    };
-    if (coordName == 'x' || coordName == 'y' || coordName == 'z'){
-        this->setCoords(vector <double> {this->x, this->y, this->z}, 'c');
-    } else {
-        this->setCoords(vector <double> {this->radius, this->tetha, this->phi}, 's');
+        // Before: exit(EXIT_FAILURE), which closed the Python interpreter.
+        throw invalid_argument(string("Unknown coordinate name '") + coordName + "'. Use x, y, z, r, t or p.");
     };
 };
 
@@ -133,47 +70,33 @@ vector<double> Point::getCoords(char typeCoord = 'c'){
     if (typeCoord == 'c'){
         return vector <double> {this->x, this->y, this->z};
     } else {
-        return vector <double> {this->radius, this->tetha, this->phi};
+        return SphericalCoords(this->x, this->y, this->z, 'c').toSpherical();
     };
 };
 
 void Point::translation(Vector3D translationVector){
-    vector < vector < double> > posMatrix= { {this->x}, {this->y}, {this->z}, {1.0} };
-    Matrix transMAtrix = Matrix( { {1.0, 0.0, 0.0, translationVector.axisValue('i')},
-                                   {0.0, 1.0, 0.0, translationVector.axisValue('j')},
-                                   {0.0, 0.0, 1.0, translationVector.axisValue('k')},
-                                   {0.0, 0.0, 0.0, 1.0} } );
-    Matrix newPos = transMAtrix.multiplication(posMatrix);
-    this->x = newPos.element(1, 1);
-    this->y = newPos.element(2, 1);
-    this->z = newPos.element(3, 1);
-    vector <double> newPosSpherical = SphericalCoords(this->x, this->y, this->z, 'c').toSpherical();
-    this->radius = newPosSpherical[0];
-    this->tetha = newPosSpherical[1];
-    this->phi = newPosSpherical[2];
+    // Before: a 4x4 matrix product per point; a translation is just an addition.
+    this->x += translationVector.axisValue('i');
+    this->y += translationVector.axisValue('j');
+    this->z += translationVector.axisValue('k');
 };
 
 
 void Point::rotationVector(double angle, Vector3D unitVector){
+    // Rotation by angle (degrees) about the unit axis u (Rodrigues formula), same matrix as before,
+    // written with plain doubles instead of building Matrix objects.
     angle = M_PI * angle / 180;
-    double x_u = unitVector.axisValue('i');
-    double y_u = unitVector.axisValue('j');
-    double z_u = unitVector.axisValue('k');
-    vector < vector < double> > posMatrix= { {this->x}, {this->y}, {this->z}, {1.0} };
+    double ux = unitVector.axisValue('i');
+    double uy = unitVector.axisValue('j');
+    double uz = unitVector.axisValue('k');
+    double c = cos(angle), s = sin(angle), t = 1.0 - c;
 
-    Matrix rotMatrix = Matrix( { { cos(angle) + pow(x_u, 2)*(1 - cos(angle)), y_u * x_u * (1 - cos(angle)) - z_u * (sin(angle)), z_u * x_u * (1 - cos(angle)) + y_u * (sin(angle)), 0.0},
-                                 { x_u * y_u * (1 - cos(angle)) + z_u * (sin(angle)), cos(angle) + (1 - cos(angle)) * pow(y_u, 2), z_u * y_u * (1 - cos(angle)) - x_u * (sin(angle)), 0.0},
-                                 { x_u * z_u * (1 - cos(angle)) - y_u * sin(angle), y_u * z_u * (1 - cos(angle)) + x_u * sin(angle), cos(angle) + (1 - cos(angle)) * pow(z_u, 2), 0.0},
-                                 {0.0, 0.0, 0.0, 1.0} } );
-
-    Matrix newPos = rotMatrix.multiplication(posMatrix);
-    this->x = newPos.element(1, 1);
-    this->y = newPos.element(2, 1);
-    this->z = newPos.element(3, 1);
-    vector <double> newPosSpherical = SphericalCoords(this->x, this->y, this->z, 'c').toSpherical();
-    this->radius = newPosSpherical[0];
-    this->tetha = newPosSpherical[1];
-    this->phi = newPosSpherical[2];
+    double newX = (c + ux*ux*t) * this->x + (ux*uy*t - uz*s) * this->y + (ux*uz*t + uy*s) * this->z;
+    double newY = (uy*ux*t + uz*s) * this->x + (c + uy*uy*t) * this->y + (uy*uz*t - ux*s) * this->z;
+    double newZ = (uz*ux*t - uy*s) * this->x + (uz*uy*t + ux*s) * this->y + (c + uz*uz*t) * this->z;
+    this->x = newX;
+    this->y = newY;
+    this->z = newZ;
 }
 
 string Point::toStr(char spaceType){
@@ -182,8 +105,9 @@ string Point::toStr(char spaceType){
         temp = temp + "Cartesian Space (x, y, z): ";
         temp = temp + "(" + to_string(this->x) + ", " + to_string(this->y) + ", " + to_string(this->z) + ")";
     } else {
+        vector<double> s = this->getCoords('s');
         temp = temp + "Spherical Space: (Radius, Polar Angle, Azimuthal Angle)";
-        temp = temp + "(" + to_string(this->radius) + ", " + to_string(this->tetha) + ", " + to_string(this->phi) + ")";
+        temp = temp + "(" + to_string(s[0]) + ", " + to_string(s[1]) + ", " + to_string(s[2]) + ")";
     };
     return temp;
 };
@@ -226,11 +150,11 @@ vector <double> SphericalCoords::toSpherical(){
         return vector <double> {0, 0, 0};
     }
     c.tetha = acos(c.z/c.radius) * 180 / M_PI;
-    double xy = sqrt(pow(c.x, 2) + pow(c.y,2));
-    if (xy == 0){
-        c.phi =0;
-    } else {
-        c.phi = acos(c.x/xy) * 180 / M_PI;
+    // Azimuth in [0, 360): atan2 keeps the sign of y (acos(x/sqrt(x^2+y^2)) folded y<0 onto y>0).
+    // Same value as before for y >= 0; atan2(0, 0) = 0 on the z axis, as before.
+    c.phi = atan2(c.y, c.x) * 180 / M_PI;
+    if (c.phi < 0){
+        c.phi += 360.0;
     };
     return vector <double> {c.radius, c.tetha, c.phi};
 };
