@@ -84,7 +84,7 @@ PYBIND11_MODULE(MoleKing, m) {
         .def("setZ", &Atom::setZ)
         .def("setAtomicCharge", &Atom::setAtomicCharge)
         .def("__eq__", &Atom::operator==)
-        .def("__ne__", &Atom::operator==)
+        .def("__ne__", &Atom::operator!=)   // bug 4: was bound to operator==
         .def("__lt__", &Atom::operator<)
         .def("__gt__", &Atom::operator>)
         .def("__le__", &Atom::operator<=)
@@ -234,8 +234,18 @@ PYBIND11_MODULE(MoleKing, m) {
         .def("getVector", &Vector3D::getVector)
         .def("normalize", &Vector3D::normalize)
         .def("__invert__", &Vector3D::conjugate)
-        .def("__div__", &Vector3D::operator/)
+        // Bug 5: Python 3 operator names. "/" is __truediv__ (__div__ was the Python 2 name, never called);
+        // dividing by zero raises ZeroDivisionError instead of giving inf components.
+        .def("__truediv__", [](Vector3D &v, double d) {
+            if (d == 0.0) {
+                PyErr_SetString(PyExc_ZeroDivisionError, "Vector3D division by zero.");
+                throw py::error_already_set();
+            }
+            return v / d;
+        })
         .def("__mul__", &Vector3D::operator*)
+        .def("__rmul__", &Vector3D::operator*)      // 2 * v
+        .def("__neg__", &Vector3D::conjugate)       // -v (conjugate() returns the opposite vector)
         .def("__add__", &Vector3D::operator+)
         .def("__sub__", &Vector3D::operator-)
         .def("__str__", &Vector3D::toStr)

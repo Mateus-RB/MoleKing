@@ -258,76 +258,42 @@ vector<double> Atom::getPos(){
 };
 
 bool Atom::operator<(Atom atom){
-    if (this->atomicRadio < atom.getAtomicRadio()){
-        return 1;
-    }
-    return 0;
+    return this->comp(atom) < 0;
 };
 
 bool Atom::operator>(Atom atom){
-    if (this->atomicRadio > atom.getAtomicRadio()){
-        return 1;
-    }
-    return 0;
+    return this->comp(atom) > 0;
 };
 
 bool Atom::operator<=(Atom atom){
-    if (this->atomicRadio <= atom.getAtomicRadio()){
-        return 1;
-    }
-    return 0;
+    return this->comp(atom) <= 0;
 };
 
 bool Atom::operator>=(Atom atom){
-    if (this->atomicRadio >= atom.getAtomicRadio()){
-        return 1;
-    }
-    return 0;
+    return this->comp(atom) >= 0;
 };
 
 bool Atom::operator==(Atom atom2){
-    bool value;
-    if (this->atomicNumber == atom2.getAtomicNumber()){
-        if (this->atomicMass == atom2.getAtomicMass()){
-            Point point2 = Point(atom2.getX(), atom2.getY(), atom2.getZ(), 'c');
-            if (this->point == point2){
-                value = 1;
-            } else {
-                value = 0;
-            };
-        } else {
-            value = 0;
-        };
-    } else {
-        value = 0;
+    // Bug 4: same element and same position within 1e-10 A (absorbs rounding after rotations; before,
+    // the coordinates had to be bit-for-bit identical).
+    if (this->atomicNumber != atom2.getAtomicNumber() || this->atomicMass != atom2.getAtomicMass()){
+        return false;
     };
-    return value;
+    double dx = this->getX() - atom2.getX(), dy = this->getY() - atom2.getY(), dz = this->getZ() - atom2.getZ();
+    return dx*dx + dy*dy + dz*dz <= 1e-20;   // distance <= 1e-10 A
 };
 
 bool Atom::operator!=(Atom atom2){
-    bool value;
-    if (this->atomicNumber == atom2.getAtomicNumber()){
-        if (this->atomicMass == atom2.getAtomicMass()){
-            Point point2 = Point(atom2.getX(), atom2.getY(), atom2.getZ(), 'c');
-            if (this->point == point2){
-                value = 0;
-            } else {
-                value = 1;
-            };
-        } else {
-            value = 1;
-        };
-    } else {
-        value = 1;
-    };
-    return value;
+    return !(*this == atom2);
 };
 
 int Atom::comp(Atom atom){
-    if (this->atomicRadio < atom.getAtomicRadio()){
-        return -1;
-    } else if(this->atomicRadio > atom.getAtomicRadio()){
-        return 1;
+    // -1 / 0 / +1 by atomic number, then mass (bug 4; before: covalent radius)
+    if (this->atomicNumber != atom.getAtomicNumber()){
+        return (this->atomicNumber < atom.getAtomicNumber()) ? -1 : 1;
+    };
+    if (this->atomicMass != atom.getAtomicMass()){
+        return (this->atomicMass < atom.getAtomicMass()) ? -1 : 1;
     };
     return 0;
 };

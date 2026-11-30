@@ -13,6 +13,7 @@
 //   Description: ['A python module written in C++ for theoretical chemistry']
 
 #include "G16Process.hpp"
+#include <limits>
 
 //!----------------------- G16LOGfile -----------------------//
 
@@ -26,6 +27,7 @@ G16LOGfile::G16LOGfile(string filePath, bool polarAsw, bool tdAsw, bool thermoAs
     if (this->linkStorage.size() == 1)
     {
        this->logfile.str(this->linkStorage[0]);
+       this->selectedLink = 0;
     }
 
     else if (this->linkStorage.size() > 1)
@@ -44,6 +46,7 @@ G16LOGfile::G16LOGfile(string filePath, bool polarAsw, bool tdAsw, bool thermoAs
         else if (link == -1)
         {
             this->logfile.str(this->linkStorage[this->linkStorage.size() - 1]);
+            this->selectedLink = this->linkStorage.size() - 1;
         }
 
         else if (link < 0 && link != -1)
@@ -54,6 +57,7 @@ G16LOGfile::G16LOGfile(string filePath, bool polarAsw, bool tdAsw, bool thermoAs
         else
         {
             this->logfile.str(this->linkStorage[link - 1]);
+            this->selectedLink = link - 1;
         };
     };
 
@@ -65,6 +69,7 @@ G16LOGfile::G16LOGfile(string filePath, bool polarAsw, bool tdAsw, bool thermoAs
     });
 
     readLOGFile();
+    setEnergies();
     setMolecule();
     setDipole();
     setHOMO();
@@ -181,7 +186,6 @@ void G16LOGfile::readLOGFile()
         dipoleFinder = line.find(" Tot=");
         cpFinder = cpAsw ? line.find("Point Charges:") : string::npos;     // only used when cpAsw
         tdFinder = tdAsw ? line.find("Excited State ") : string::npos;     // only used when tdAsw
-        chargeMultiFinder = line.find(" Charge =");
         normalT = line.find(" Normal termination of Gaussian");    
         routeFinder1 = line.find(" #");   // also covers " #p" and " #P" (both contain " #")
         
@@ -207,36 +211,15 @@ void G16LOGfile::readLOGFile()
                 }
             }
         };
-        // If the line contains "SCF Done:", extract the SCF value
-        if (this->method != "MP2" && this->method != "MP3" && this->method != "MP4" && this->method != "MP5")
+        // If the line contains "SCF Done:", extract the SCF value (last one in the link).
+        // Correlated / double-hybrid totals are read afterwards by setEnergies() (bug 2).
+        if (scf != string::npos)
         {
-            if (scf != string::npos) //Looking for SCF Done:
-            {
-                value = line.substr(scf);
-
-                starterSCF = value.find("=");
-                endSCF = value.find("A.U.");
-
-                starterMethod = value.find("E(R");
-
-                this->scfValue = stod(value.substr(starterSCF + 2, endSCF - starterSCF - 3));
-            };
-        }
-        else
-        {
-            string target = "EU" + this->method + " =";
-            size_t pos = line.find(target);
-
-            if (pos != string::npos)
-            {
-                size_t start;
-                if (pos != string::npos)
-                {
-                    value = line.substr(pos + target.length());
-                    replace(value.begin(), value.end(), 'D', 'E');
-                    this->scfValue = stod(value);
-                }
-            };
+            value = line.substr(scf);
+            starterSCF = value.find("=");
+            endSCF = value.find("A.U.");
+            this->scfValue = stod(value.substr(starterSCF + 2, endSCF - starterSCF - 3));
+            this->scfFound = true;
         };
 
         // If the line contains "Convergence criterion not met.", set scfConvergence to false
@@ -245,10 +228,15 @@ void G16LOGfile::readLOGFile()
             this->scfConvergence = false;
         };
         // Getting the charge and multiplicity, looking for " Charge =" string
-        if (chargeMultiFinder != string::npos)
-        {   
-            this->charge = stoi((line.substr(chargeMultiFinder + 11, 1)));
-            this->multiplicity = stoi((line.substr(chargeMultiFinder + 28, 1)));
+        // Bug 1: Gaussian echoes " Charge = -1 Multiplicity = 1" (in counterpoise jobs first for the
+        // supermolecule, then per fragment). Only that line starts with " Charge =": a 9-character prefix
+        // check, done only until the first match; the values are read as whole integers (words 3 and 6).
+        if (!this->chargeFound && line.compare(0, 9, " Charge =") == 0)
+        {
+            istringstream words(line);
+            string w0, w1, w3, w4;   // "Charge" "=" ... "Multiplicity" "="
+            words >> w0 >> w1 >> this->charge >> w3 >> w4 >> this->multiplicity;
+            this->chargeFound = true;
         };
         // Getting the dipoleValue, looking for " Tot=" string
         if (dipoleFinder != string::npos)
@@ -471,6 +459,7 @@ void G16LOGfile::readLOGFile()
 
             if (line.find("Sum of electronic and thermal Free Energies=") != string::npos)
             {
+                this->thermoFound = true;   // bug 6: thermochemistry block present in this link
                 auto pos = line.find("=") + 1;
                 string gibbsString = line.substr(pos);
                 gibbsString.erase(0, gibbsString.find_first_not_of(" \t"));
@@ -791,8 +780,72 @@ string G16LOGfile::getDate()
 };
 
 // Function to user get the SCF energy 
+
+// Bug 2: total energies of correlated and double-hybrid methods. Each pattern is searched once, backwards
+// over the selected link (lastIndexOf), so its last occurrence is found without adding work to the line loop.
+// The printed lines are used, not the archive block (archive entries have no space after '=').
+// Returns NaN when the pattern is not in the link.
+// Last occurrence of `marker`, found with forward find() calls: libstdc++'s find() skips ahead with
+// memchr, while rfind() compares at every position, which made absent patterns slow (measured: 2x parse time).
+static size_t lastIndexOf(const string& text, const string& marker){
+    size_t last = string::npos;
+    for (size_t pos = text.find(marker); pos != string::npos; pos = text.find(marker, pos + 1)){
+        last = pos;
+    };
+    return last;
+}
+
+static double lastValueAfter(const string& text, const string& marker){
+    size_t pos = lastIndexOf(text, marker);
+    if (pos == string::npos){
+        return numeric_limits<double>::quiet_NaN();
+    };
+    size_t start = pos + marker.size();
+    size_t end = text.find('\n', start);
+    string value = text.substr(start, end - start);
+    replace(value.begin(), value.end(), 'D', 'E');   // Fortran exponent: -0.75D+02
+    return stod(value);
+}
+
+void G16LOGfile::setEnergies()
+{
+    const string& text = this->linkStorage[this->selectedLink];
+    this->eCCSDT  = lastValueAfter(text, "\n CCSD(T)= ");        // CCSD(T)= -0.75012310140D+02
+    this->eQCISDT = lastValueAfter(text, "\n QCISD(T)= ");
+    this->eCorr   = lastValueAfter(text, "E(Corr)=");             // converged CCSD / QCISD / CISD total
+    this->eMP4    = lastValueAfter(text, "UMP4(SDTQ)=");
+    this->eMP3    = lastValueAfter(text, "EUMP3=");
+    this->eMP2    = lastValueAfter(text, "EUMP2 =");
+    // double hybrid: " E2(B2PLYP) = -0.12D-01 E(B2PLYP) = -0.752D+02" (same line, any functional name)
+    this->eDoubleHybrid = numeric_limits<double>::quiet_NaN();
+    size_t e2 = lastIndexOf(text, " E2(");
+    if (e2 != string::npos){
+        size_t lineEnd = text.find('\n', e2);
+        size_t total = text.find(" E(", e2);
+        if (total != string::npos && total < lineEnd){
+            size_t eq = text.find('=', total);
+            string value = text.substr(eq + 1, lineEnd - eq - 1);
+            replace(value.begin(), value.end(), 'D', 'E');
+            this->eDoubleHybrid = stod(value);
+        };
+    };
+};
+
 double G16LOGfile::getEnergy()
 {   
+    // Highest level present in the link (bug 2): CCSD(T)/QCISD(T) > E(Corr) (CCSD, QCISD, CISD)
+    // > MP4(SDTQ) > MP3 > MP2 > double hybrid > SCF (HF / DFT).
+    for (double e : {this->eCCSDT, this->eQCISDT, this->eCorr, this->eMP4, this->eMP3, this->eMP2, this->eDoubleHybrid})
+    {
+        if (!std::isnan(e))
+        {
+            return e;
+        };
+    };
+    if (!this->scfFound)
+    {
+        throw runtime_error("ERROR in G16LOGfile::getEnergy(): no energy found in this link of " + this->str_filePath + ".");
+    };
     // If scfConvergence is true, return the scfValue
     if (this->scfConvergence)
     {
@@ -1473,45 +1526,60 @@ void G16LOGfile::setPrincipalAxesInertia()
     if (!parsed) this->vecPrincipalAxesInertia.clear();
 };
 
+// Bug 6: thermochemistry getters raise instead of returning a silent 0.0.
+// needSection: the value comes from Gaussian's thermochemistry block (ZPE, H, S, G), so the link must have one.
+void G16LOGfile::requireThermo(const string& name, bool needSection)
+{
+    if (!this->thermoAsw)
+    {
+        throw runtime_error("ERROR in G16LOGfile::" + name + "(): thermochemistry not read; open the log with thermoAsw=True.");
+    };
+    if (needSection && !this->thermoFound)
+    {
+        throw runtime_error("ERROR in G16LOGfile::" + name + "(): no thermochemistry in this link (no frequency calculation).");
+    };
+};
+
 double G16LOGfile::getZPE()
 {   
+    this->requireThermo("getZPE", true);
     // hartree
 
-    // if ZPE is zero, or if ZPE is not set, throw an error
-    if (this->ZPE == 0.0)
-    {
-        throw runtime_error("ERROR in G16LOGfile::getZPE(): No ZPE found in the log file.");
-    }
 
     return this->ZPE;
 };
 
 double G16LOGfile::getZPVE()
 {   
+    this->requireThermo("getZPVE", true);
     // kcal/mol
     return this->ZPVE;
 };
 
 double G16LOGfile::getH()
 {
+    this->requireThermo("getH", true);
     // hartree
     return this->H;
 };
 
 double G16LOGfile::getG()
 {
+    this->requireThermo("getG", true);
     // hartree
     return this->G;
 };
 
 double G16LOGfile::getS()
 {
+    this->requireThermo("getS", true);
     // cal/(mol*K)
     return this->S;
 };
 
 double G16LOGfile::get_qEle()
 {   
+    this->requireThermo("get_qEle", false);
     return this->qEle;
 };
 
@@ -1622,17 +1690,20 @@ void G16LOGfile::set_qTot()
 
 double G16LOGfile::get_sigmaR()
 {
+    this->requireThermo("get_sigmaR", false);
     return this->sigma_r;
 };
 
 double G16LOGfile::get_qTrans(double Temperature)
 {
+    this->requireThermo("get_qTrans", false);
     this->set_qTrans(Temperature);
     return this->qTrans;
 };
 
 double G16LOGfile::get_qTot(double Temperature)
 {
+    this->requireThermo("get_qTot", false);
     this->get_qEle();
     this->set_qVib(Temperature);
     this->set_qRot(Temperature);
@@ -1648,12 +1719,14 @@ double G16LOGfile::getLinkSize()
 
 double G16LOGfile::get_qRot(double Temperature)
 {
+    this->requireThermo("get_qRot", false);
     this->set_qRot(Temperature);
     return this->qRot;
 };
 
 double G16LOGfile::get_qVib(double Temperature)
 {
+    this->requireThermo("get_qVib", false);
     this->set_qVib(Temperature);
     return this->qVib;
 };

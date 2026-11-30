@@ -139,3 +139,37 @@ def test_cartesian_field_has_no_zmatrix_warning(tmp_path, capfd):
     """Item 4: Cartesian + field is valid (NoSymm keeps the input frame); no Z-matrix warning."""
     water().toGJF(str(tmp_path / "w.gjf"), addKeywords="Opt", EField=[0.001, 0.0, 0.0])
     assert "zmatrix" not in capfd.readouterr().out
+
+
+# --- bug 3: the extension is taken from the file name only, never from a folder name ------------
+
+@pytest.mark.parametrize(("given", "written"), [
+    ("sub.dir/water", "sub.dir/water.gjf"),
+    ("water", "water.gjf"),
+    ("water.com", "water.com"),
+    ("water.txt", "water.gjf"),
+])
+def test_toGJF_output_path(tmp_path, given, written):
+    (tmp_path / "sub.dir").mkdir()
+    water().toGJF(str(tmp_path / given))
+    assert (tmp_path / written).exists()
+    assert sorted(p.name for p in tmp_path.rglob("*") if p.is_file()) == [written.split("/")[-1]]
+
+
+@pytest.mark.parametrize(("given", "written"), [
+    ("sub.dir/water", "sub.dir/water.xyz"),
+    ("water", "water.xyz"),
+    ("water.xyz", "water.xyz"),
+    ("water.txt", "water.xyz"),
+])
+def test_toXYZ_output_path(tmp_path, given, written):
+    (tmp_path / "sub.dir").mkdir()
+    water().toXYZ(str(tmp_path / given))
+    assert (tmp_path / written).exists()
+
+
+def test_chk_line_follows_the_output_path(tmp_path):
+    (tmp_path / "sub.dir").mkdir()
+    water().toGJF(str(tmp_path / "sub.dir" / "water"))
+    text = (tmp_path / "sub.dir" / "water.gjf").read_text()
+    assert f"%chk={tmp_path}/sub.dir/water.chk" in text

@@ -465,11 +465,28 @@ double Molecule::torsion(int atomN1, int atomN2, int atomN3, int atomN4){
     return signal * angleD;
 };
 
+// Bug 3: the extension is looked for only in the file name, after the last '/' or '\\'
+// (before, "sub.dir/water" became "sub.gjf"). Keeps an allowed extension, otherwise replaces the
+// extension (or adds one) with defaultExt.
+static string withExtension(const string& path, const vector<string>& allowed, const string& defaultExt){
+    size_t slash = path.find_last_of("/\\");
+    size_t nameStart = (slash == string::npos) ? 0 : slash + 1;
+    size_t dot = path.find_last_of('.');
+    if (dot == string::npos || dot < nameStart){
+        return path + "." + defaultExt;                     // no extension in the file name
+    };
+    string ext = path.substr(dot + 1);
+    for (const string& ok : allowed){
+        if (ext == ok){
+            return path;
+        };
+    };
+    return path.substr(0, dot) + "." + defaultExt;          // other extension: replaced
+}
+
 void Molecule::toXYZ(string fileName){
 
-    if (fileName.substr(fileName.find_last_of(".") + 1) != "xyz"){
-        fileName = fileName.substr(0, fileName.find_last_of(".")) + ".xyz";
-    };
+    fileName = withExtension(fileName, {"xyz"}, "xyz");
 
     ofstream file;
     file.open(fileName);
@@ -546,10 +563,7 @@ void Molecule::toGJF(string fileName, string method, string basis, string addKey
 
 void Molecule::writeGJF(string fileName, string method, string basis, string addKeywords, string midKeywords, string endKeywords, int charge, int multiplicity, bool zmatrix, vector<double> EField, vector<int> bondFixer, int modHF, int mem, int procs)
 {
-    auto extension = fileName.substr(fileName.find_last_of(".") + 1);
-    if (extension != "gjf" && extension != "com") {
-        fileName = fileName.substr(0, fileName.find_last_of(".")) + ".gjf";
-    }
+    fileName = withExtension(fileName, {"gjf", "com"}, "gjf");
 
     if (modHF < -1 || modHF > 100)
     {

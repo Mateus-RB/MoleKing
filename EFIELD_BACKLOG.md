@@ -146,6 +146,8 @@ Deferred minor review findings:
     last orbitals, termination), `find` for first-occurrence values (route, basis, charge/multiplicity),
     a forward scan only for all-occurrence values (excited states, frequencies, NLO tables). Stores one
     geometry instead of all. Design together with B-14…20; validate on the 55-log corpus.
+    Note (measured 2026-11-30): find the last occurrence with forward `find()` calls, not `rfind()` —
+    libstdc++ `rfind` compares at every position and doubled the parse time in a test.
 
 ## 10. Performance round 2 follow-ups (added 2026-11-30)
 

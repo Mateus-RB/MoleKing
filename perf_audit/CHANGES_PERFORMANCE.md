@@ -179,3 +179,17 @@ indices) and the stale topology cache were fixed test-first; minor items are lis
 
 Not changed: B-30 (closed, no change), B-31 and B-41 (backlog), SupraMolecule items (B-23, B-27 part) wait for its redesign; B-39 (targeted G16 reader) designed with B-14…20.
 Tests: 235 pass (`tests/`), 0 sanitizer errors in the full suite.
+
+## 10. Bug round (2026-11-30)
+
+| Item | Bug (confirmed by running) | Fix | Tests |
+|---|---|---|---|
+| B-43 | OH⁻ log read as charge +1 (charge taken as one character at a fixed column; last `Charge =` line = a fragment in counterpoise jobs) | Whole integers from the first line starting with ` Charge =`, prefix check only until found | test_g16_charge.py (anion, cation, counterpoise, two-digit) |
+| B-44 | `getEnergy()`: MP3 garbage (2e257), MP4 0.0, CCSD/CCSD(T)/QCISD(T)/CISD = HF energy, double hybrids = SCF part only | Highest-level total present in the link; patterns read once over the link text with forward `find` (`rfind` doubled the parse time) | test_g16_energies.py: 9 g16 logs = Gaussian archive totals (1e-7) |
+| B-45 | `toGJF('sub.dir/water')` wrote `sub.gjf` | Extension only from the file-name part | test_input.py |
+| B-46 | `getH/getG/getS` returned 0.0 without `thermoAsw` | `RuntimeError` (not read / no frequency job) | test_g16_thermo.py |
+| B-47 | `a != b` True for identical atoms (binding typo); exact-bit equality; ordering by covalent radius | `!=` fixed; equality within 1e-10 Å; ordering by atomic number | test_atom_compare.py |
+| B-48 | `v / 2`, `2 * v`, `-v` failed (Python 2 operator name, missing bindings) | `__truediv__` (ZeroDivisionError on 0), `__rmul__`, `__neg__` | test_vector_ops.py |
+
+G16 reader outputs identical on the 57-log corpus after each step; parse time 0.152 s (0.144 s after B-28; +5 %).
+288 tests pass; 0 sanitizer reports in the full suite.

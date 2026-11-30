@@ -128,6 +128,9 @@ private:
     //* double
     double Temperature;
     double scfValue;
+    bool scfFound = false;               // an "SCF Done" line was read
+    size_t selectedLink = 0;             // index in linkStorage of the link being read
+    double eCCSDT, eQCISDT, eCorr, eMP4, eMP3, eMP2, eDoubleHybrid;   // NaN when absent
     double ZPE;
     double ZPVE;
     double aHomoValue;
@@ -225,6 +228,10 @@ private:
     //* set functions
     void detectLink();
     void readLOGFile();
+    void setEnergies();                  // bug 2: correlated / double-hybrid totals
+    bool thermoFound = false;            // bug 6: thermochemistry block seen in this link
+    bool chargeFound = false;            // bug 1: charge/multiplicity line already read in this link
+    void requireThermo(const string& name, bool needSection);
     void setMolecule();
     void setChargePoints();
     void setOrbitals();

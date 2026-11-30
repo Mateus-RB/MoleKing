@@ -138,3 +138,29 @@ Entries are added in order and older entries are not rewritten; follow-ups updat
 - SupraMolecule items (B-23, part of B-27) wait for the redesign.
 - B-39: targeted G16 reader to be designed together with B-14 to B-20.
 - B-37: program-specific atom-label conventions.
+
+## 2026-11-30 — Bug round B-43…B-48
+
+**Objective:** Fix six confirmed bugs, each with a plan approved by the user and test-first implementation. Details: perf_audit/CHANGES_PERFORMANCE.md, section 10.
+
+**Scope:** src/outputProcess/G16Process.cpp and G16Process.hpp; src/chemicalUnits/Molecule.cpp; src/chemicalUnits/AtomicScale.cpp; src/main.cpp; tests test_g16_charge, test_g16_energies, test_g16_thermo, test_atom_compare, test_vector_ops and test_input, plus 12 small G16 logs in tests/.
+
+**Changes:**
+- B-43: G16 charge and multiplicity read as whole integers from the first ' Charge =' line (OH- was read as +1).
+- B-44: getEnergy returns the highest-level total, in this order: CCSD(T)/QCISD(T), then CCSD/QCISD/CISD, MP4, MP3, MP2, double hybrid, SCF. Previously MP3 gave garbage, MP4 0.0, CC/CI the HF energy, and double hybrids the SCF part.
+- B-45: toGJF and toXYZ take the extension from the file name only.
+- B-46: thermochemistry getters raise instead of returning 0.0.
+- B-47: Atom != is fixed (it was bound to ==); equality within 1e-10 Angstrom; ordering by atomic number. User decisions.
+- B-48: Vector3D: v/x, 2*v and -v are implemented; division by zero raises ZeroDivisionError.
+
+**Validation:**
+- 288 tests pass.
+- 0 sanitizer reports.
+- Nine correlated-method energies equal Gaussian's archive totals to 1e-7.
+- G16 corpus outputs (57 logs) identical after each step.
+
+**Status:** Done, not committed.
+
+**Open issues:**
+- Composite methods (G4, CBS) and MP5 energies are not covered by B-44.
+- Suggested next block: G16 reader fields B-14 to B-20, and targeted reader B-39.
