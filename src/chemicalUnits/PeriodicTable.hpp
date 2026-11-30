@@ -42,7 +42,8 @@ class PeriodicTable{
     // Building a table costs ~500 map insertions, so creating one per atom was the main cost.
     static const PeriodicTable& shared();
 
-    // "bR" -> "Br": element symbols are matched regardless of case (Psi4 prints "BR").
+    // " bR\n" -> "Br": removes leading spaces and trailing line endings, then normalises the letter case
+    // (Psi4 prints "BR"). Any other non-letter character raises invalid_argument (never guessed).
     static string normalizeSymbol(const string& symbol);
 
     // Spelling used as table key: the symbol itself if the table has it exactly

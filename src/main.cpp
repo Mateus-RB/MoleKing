@@ -14,6 +14,7 @@
 
 #include <iostream>
 #include <string>
+#include <climits>
 #include <math.h>
 #include "../include/Eigen/Eigenvalues"
 #include "MoleKing.hpp"
@@ -38,6 +39,20 @@ using namespace std;
 #include <pybind11/stl.h>
 #include <pybind11/pytypes.h>
 namespace py = pybind11;
+
+// B-36: iterator over a Molecule by index. Each step asks the molecule for atom i (bounds-checked,
+// shared handle), so adding or removing atoms during a loop can never read freed memory; like a Python
+// list, atoms added during the loop are also visited.
+struct MoleculeIterator {
+    Molecule& mol;
+    int index = 0;
+    shared_ptr<Atom> next(){
+        if (this->index >= (int) this->mol.getSize()){
+            throw py::stop_iteration();
+        };
+        return this->mol.getAtomPtr(this->index++);
+    }
+};
 PYBIND11_MODULE(MoleKing, m) {
 
     m.def("rotateVector", &rotateVector, py::arg("R"), py::arg("v"), "Returns R * v: a vector (e.g. a field) from the old frame into the frame produced by Molecule.alignFrame.");
@@ -102,6 +117,10 @@ PYBIND11_MODULE(MoleKing, m) {
         .def("translation", &ChargePoint::translation)
         .def("rotationAxis", &ChargePoint::rotationAxis);
     
+    py::class_<MoleculeIterator>(m, "MoleculeIterator")
+        .def("__iter__", [](MoleculeIterator &it) -> MoleculeIterator& { return it; }, py::return_value_policy::reference_internal)   // iter(it) is it
+        .def("__next__", &MoleculeIterator::next);
+
     py::class_<Molecule>(m, "Molecule", "This class creates a molecule variable type allowing for the usage in python like a primitive type.")
         .def(py::init())
         .def("addChargePoints", (void (Molecule::*)(double, double, double, double)) &Molecule::addChargePoints, "This method add a charge point in a existent molecule.")
@@ -113,7 +132,13 @@ PYBIND11_MODULE(MoleKing, m) {
         .def("removeAtom", (void (Molecule::*)(Atom)) &Molecule::removeAtom)
         .def("getAtom", &Molecule::getAtom, py::arg("number")=0, py::arg("symbol")=0)
         // Shared handle: the Python Atom co-owns the atom, so it stays valid when the molecule changes.
-        .def("__getitem__", &Molecule::getAtomPtr)
+        // The index arrives as a Python int; one too large for C++ (e.g. 2**40) is also an IndexError.
+        .def("__getitem__", [](Molecule &mol, py::int_ index) {
+            long long i;
+            try { i = index.cast<long long>(); } catch (const py::cast_error&) { throw py::index_error("Atom index out of range."); }
+            if (i < INT_MIN || i > INT_MAX) { throw py::index_error("Atom index out of range."); }
+            return mol.getAtomPtr((int) i);
+        })
         .def("__str__", &Molecule::toStr)
         .def("setCharge", &Molecule::setCharge)
         .def("getCharge", &Molecule::getCharge)
@@ -122,7 +147,7 @@ PYBIND11_MODULE(MoleKing, m) {
         .def("__lt__", &Molecule::operator<)
         .def("__gt__", &Molecule::operator>)
         .def("__len__", &Molecule::getSize)
-        // No __iter__: Python iterates with __getitem__(0), (1), ... until IndexError, always bounds-checked.
+        .def("__iter__", [](Molecule &mol) { return MoleculeIterator{mol}; }, py::keep_alive<0, 1>())
         .def("setMultiplicity", &Molecule::setMultiplicity)
         .def("setVDWRatio", &Molecule::setVDWRatio)
         .def("getVDWRatio", &Molecule::getVDWRatio)
@@ -130,7 +155,7 @@ PYBIND11_MODULE(MoleKing, m) {
         .def("copy", &Molecule::copy)
         .def("clear", &Molecule::clear)
         .def("normChargePoints", &Molecule::normalizeCPs)
-        .def("getMolecule", &Molecule::getMolecule)
+        .def("getMolecule", &Molecule::getMolecule, py::arg("symbol") = false)   // B-27: default as in C++
         .def("getChargePoints", &Molecule::getChargePoints)
         .def("getMassCenter", &Molecule::getMassCenter)
         .def("spinMolecule", (void (Molecule::*)(double, Vector3D)) &Molecule::spinMolecule)
@@ -149,6 +174,7 @@ PYBIND11_MODULE(MoleKing, m) {
         .def("RMSD", &Molecule::RMSD, py::arg("MOL2"))
         .def("toGJF", &Molecule::toGJF, py::arg("fileName") = "MK_Molecule.gjf", py::arg("method") = "B3LYP", py::arg("basis") = "6-311g(d)", py::arg("addKeywords") = "", py::arg("midKeywords") = "", py::arg("endKeywords") = "", py::arg("charge") = 0, py::arg("multiplicity") = 1, py::arg("zmatrix") = 0, py::arg("EField") = vector<double> {}, py::arg("bondFixer") = vector<int> {}, py::arg("modHF") = -1, py::arg("mem") = 4, py::arg("procs") = 1)
         .def("alignMolecule", &Molecule::alignMolecule, py::arg("axis") = 'x')
+        .def("standardOrientation", &Molecule::standardOrientation, "Reference-free orientation: centre of mass at the origin, longest extent on z, middle on y, shortest on x. Returns the rotation matrix R (new = R * (old - centre of mass)).")
         .def("alignBond", &Molecule::alignBond, py::arg("atom1"), py::arg("atom2"), py::arg("axis") = 'x')
         .def("alignFrame", &Molecule::alignFrame, py::arg("atom1"), py::arg("atom2"), py::arg("atom3"), py::arg("axis") = 'z', py::arg("plane") = "xz", "Atom1 to the origin, atom1->atom2 along +axis, atom3 in plane on the positive side. Returns the rotation matrix R (new = R * (old - r_atom1)).")
         .def("getMM", &Molecule::getMolecularMass);

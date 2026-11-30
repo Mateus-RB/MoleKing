@@ -208,25 +208,35 @@ Molecule::~Molecule(){
 };
 
 double Molecule::RMSD(Molecule MOL2)
-{   
-
-    if (this->molecule.size() != MOL2.molecule.size()){
-        throw invalid_argument("RMSD: the molecules have different numbers of atoms (" + to_string(this->molecule.size()) + " and " + to_string(MOL2.molecule.size()) + ").");
+{
+    // B-24: minimum RMSD over rotations and translations (Kabsch), atoms matched by index, all atoms
+    // weighted equally, reflections excluded. Neither molecule is modified: coordinates are copied into
+    // matrices (before, this molecule was moved to the origin as a side effect).
+    int n = (int) this->molecule.size();
+    if (n != (int) MOL2.molecule.size()){
+        throw invalid_argument("RMSD: the molecules have different numbers of atoms (" + to_string(n) + " and " + to_string(MOL2.molecule.size()) + ").");
+    };
+    if (n == 0){
+        throw invalid_argument("RMSD: the molecules have no atoms.");
     };
 
-    //move both mass centers to the origin
+    Eigen::MatrixXd P(n, 3), Q(n, 3);   // one row per atom
+    for (int i = 0; i < n; i++){
+        P.row(i) << this->molecule[i]->getX(), this->molecule[i]->getY(), this->molecule[i]->getZ();
+        Q.row(i) << MOL2.molecule[i]->getX(), MOL2.molecule[i]->getY(), MOL2.molecule[i]->getZ();
+    };
+    P.rowwise() -= P.colwise().mean();   // centre each on its geometric centre
+    Q.rowwise() -= Q.colwise().mean();
 
-    this->moveMassCenter(0.0, 0.0, 0.0);
-    MOL2.moveMassCenter(0.0, 0.0, 0.0);
+    // Best rotation R (P -> Q) from the SVD of the 3x3 covariance H = P^T Q.
+    Eigen::Matrix3d H = P.transpose() * Q;
+    Eigen::JacobiSVD<Eigen::Matrix3d> svd(H, Eigen::ComputeFullU | Eigen::ComputeFullV);
+    double d = (svd.matrixV() * svd.matrixU().transpose()).determinant() > 0 ? 1.0 : -1.0;
+    Eigen::Matrix3d D = Eigen::Vector3d(1.0, 1.0, d).asDiagonal();   // d = -1 would be a reflection: forbid it
+    Eigen::Matrix3d R = svd.matrixV() * D * svd.matrixU().transpose();
 
-    double rmsd = 0.0;
-    for (int i = 0; i < (int) this->molecule.size(); i++)
-    {
-        rmsd += pow(this->molecule[i]->getPos()[0] - MOL2.getAtomObj(i).getPos()[0], 2);
-        rmsd += pow(this->molecule[i]->getPos()[1] - MOL2.getAtomObj(i).getPos()[1], 2);
-        rmsd += pow(this->molecule[i]->getPos()[2] - MOL2.getAtomObj(i).getPos()[2], 2);
-    }
-    return sqrt(rmsd / this->molecule.size());
+    double sum = ((P * R.transpose()) - Q).rowwise().squaredNorm().sum();
+    return sqrt(sum / n);
 }
 
 void Molecule::addChargePoints(double xPos, double yPos, double zPos, double charge){
@@ -255,7 +265,12 @@ void Molecule::addAtom(Atom atom){
 
 vector <string> Molecule::getAtom(int number, bool symbol){
     vector<string> atomString(4);
-    Atom atom = *this->molecule.at(number-1);
+    int n = (int) this->molecule.size();
+    if (number < 1 || number > n){
+        // getAtom counts atoms from 1 (unlike the other methods)
+        throw out_of_range("getAtom: atom number " + to_string(number) + " is outside 1 to " + to_string(n) + " (getAtom counts atoms from 1).");
+    };
+    Atom atom = *this->molecule[number - 1];
 
     if(symbol == 0){
         atomString.at(0) = to_string(atom.getAtomicNumber());
@@ -348,6 +363,10 @@ void Molecule::normalizeCPs(int norm){
 };
 
 Point Molecule::getMassCenter(){
+    if (this->molecule.empty()){
+        // B-34: 0/0 gave NaN and moveMassCenter then moved the charge points to NaN.
+        throw invalid_argument("getMassCenter: the molecule has no atoms.");
+    };
     vector <double> massVector;
     vector <double> coordX;
     vector <double> coordY;
@@ -358,16 +377,8 @@ Point Molecule::getMassCenter(){
         coordY.push_back(this->molecule.at(i)->getY());
         coordZ.push_back(this->molecule.at(i)->getZ());
     };
-    Point temp = MassCenter(massVector, coordX, coordY, coordZ).getMassCenter();
-    
-    // Truncates temp coordinates to 6 decimal places
-    vector<double> truncatedCoords(3);
-    truncatedCoords[0] = floor(temp.getCoords('c')[0] * 1e6) / 1e6;
-    truncatedCoords[1] = floor(temp.getCoords('c')[1] * 1e6) / 1e6;
-    truncatedCoords[2] = floor(temp.getCoords('c')[2] * 1e6) / 1e6;
-    temp = Point(truncatedCoords[0], truncatedCoords[1], truncatedCoords[2], 'c');
-
-    return temp;
+    // Full double precision (it was cut to 6 decimals with floor, leaving the centre up to 1e-6 A off).
+    return MassCenter(massVector, coordX, coordY, coordZ).getMassCenter();
 };
 
 void Molecule::spinMolecule(double angle, Vector3D spinVector){
@@ -411,6 +422,7 @@ void Molecule::moveMassCenter(double x, double y, double z){
 };
 
 void Molecule::moveTail(int atomNumber, double x, double y, double z){
+    this->checkAtomIndex(atomNumber, "moveTail");
     Vector3D traslationVector = Vector3D({x, y, z}, this->molecule.at(atomNumber)->getPos());
     this->translation(traslationVector);
 };
@@ -423,17 +435,20 @@ Vector3D Molecule::unitVector(Vector3D vector)
 
 // Atom indices are checked with .at() (IndexError in Python instead of reading past the end).
 double Molecule::bondLength(int atomN1, int atomN2){
+    for (int a : {atomN1, atomN2}) this->checkAtomIndex(a, "bondLength");
     Vector3D bond = Vector3D(this->molecule.at(atomN1)->getPos(), this->molecule.at(atomN2)->getPos());
     return bond.magnitude();
 };
 
 double Molecule::valenceAngle(int atomN1, int atomN2, int atomN3){
+    for (int a : {atomN1, atomN2, atomN3}) this->checkAtomIndex(a, "valenceAngle");
     Vector3D bond1 = Vector3D(this->molecule.at(atomN1)->getPos(), this->molecule.at(atomN2)->getPos());
     Vector3D bond2 = Vector3D(this->molecule.at(atomN3)->getPos(), this->molecule.at(atomN2)->getPos());
     return bond1.angle(bond2);
 };
 
 double Molecule::torsion(int atomN1, int atomN2, int atomN3, int atomN4){
+    for (int a : {atomN1, atomN2, atomN3, atomN4}) this->checkAtomIndex(a, "torsion");
     Vector3D bond1 = Vector3D(this->molecule.at(atomN2)->getPos(), this->molecule.at(atomN1)->getPos());
     Vector3D bond2 = Vector3D(this->molecule.at(atomN2)->getPos(), this->molecule.at(atomN3)->getPos());
     Vector3D bond3 = Vector3D(this->molecule.at(atomN3)->getPos(), this->molecule.at(atomN4)->getPos());
@@ -502,7 +517,7 @@ void Molecule::toGJF(string fileName, string method, string basis, string addKey
         {
             if (index < 0 || index >= (int) this->molecule.size())
             {
-                throw invalid_argument("bondFixer index " + to_string(index) + " is outside the molecule (0 to " + to_string(this->molecule.size() - 1) + ").");
+                throw invalid_argument("bondFixer index " + to_string(index) + " is outside the molecule (" + to_string(this->molecule.size()) + " atoms).");
             }
         }
         for (int i = 0; i < (int) bondFixer.size(); i++)
@@ -752,33 +767,41 @@ void Molecule::writeGJF(string fileName, string method, string basis, string add
 }
 
 void Molecule::alignMolecule(char axis){
-
-    Eigen::MatrixXd coords(this->molecule.size(), 3);
-
-    for (size_t i = 0; i < this->molecule.size(); ++i)
+    // Largest axis of the molecule (unweighted PCA) along `axis`; then mass centre at the origin.
+    // B-40a: the PCA is done on coordinates relative to the geometric centre (before, on raw coordinates,
+    // so the "principal axis" depended on where the molecule sat), and charge points rotate with the atoms.
+    int n = (int) this->molecule.size();
+    Eigen::MatrixXd coords(n, 3);
+    for (int i = 0; i < n; ++i)
     {
-        coords.row(i) = Eigen::Vector3d(this->molecule[i]->getX(), this->molecule[i]->getY(), this->molecule[i]->getZ());
+        coords.row(i) << this->molecule[i]->getX(), this->molecule[i]->getY(), this->molecule[i]->getZ();
     }
+    Eigen::Vector3d centre = coords.colwise().mean().transpose();
+    coords.rowwise() -= centre.transpose();
 
-    //perform PCA
-
+    // perform PCA
     Eigen::SelfAdjointEigenSolver<Eigen::MatrixXd> solver(coords.transpose() * coords);
     Eigen::MatrixXd principalAxis = solver.eigenvectors().col(2);  // The principal axis is the eigenvector with the largest eigenvalue
     Eigen::Matrix3d rotationMatrix = Molecule::getRotationMatrix(principalAxis, axis);
 
-    for (size_t i = 0; i < this->molecule.size(); ++i)
+    for (int i = 0; i < n; ++i)
     {
-        Eigen::Vector3d pos = Eigen::Vector3d(this->molecule[i]->getX(), this->molecule[i]->getY(), this->molecule[i]->getZ());
-        pos = rotationMatrix * pos;
-        this->molecule[i]->setX(pos(0));
-        this->molecule[i]->setY(pos(1));
-        this->molecule[i]->setZ(pos(2));
+        Eigen::Vector3d pos(this->molecule[i]->getX(), this->molecule[i]->getY(), this->molecule[i]->getZ());
+        pos = rotationMatrix * (pos - centre);
+        this->molecule[i]->setNewPos(pos(0), pos(1), pos(2));
+    }
+    for (size_t i = 0; i < this->chargePoint.size(); ++i)
+    {
+        Eigen::Vector3d pos(this->chargePoint[i].getX(), this->chargePoint[i].getY(), this->chargePoint[i].getZ());
+        pos = rotationMatrix * (pos - centre);
+        this->chargePoint[i].setNewPos(pos(0), pos(1), pos(2));
     }
 
     this->moveMassCenter(0,0,0);
 };
 
 void Molecule::alignBond(int atom1, int atom2, char axis){
+    for (int a : {atom1, atom2}) this->checkAtomIndex(a, "alignBond");
     // Move atom1 para a origem usando moveTail
     this->moveTail(atom1, 0, 0, 0);
     
@@ -836,6 +859,146 @@ void Molecule::alignBond(int atom1, int atom2, char axis){
 }
 
 
+
+// ---------------------------------------------------------------------------------------------
+// standardOrientation (B-40b): a fixed rule that removes translation and rotation, so two copies of a
+// molecule can be compared atom by atom (as a Z-matrix does).
+//   origin  : centre of mass
+//   axes    : principal axes of the inertia tensor I = sum m (r^2 1 - r r^T); smallest moment
+//             (longest extent) -> z, middle -> y, largest (shortest extent) -> x;  x = y cross z
+//   signs   : third mass moment sum m p^3 > 0 along z and y; if ~0, the first atom with a
+//             non-zero projection points to +
+//   equal moments (symmetric molecules): directions inside the degenerate plane/space are fixed by
+//             the lowest-numbered atoms that are not on the already fixed axis
+// ---------------------------------------------------------------------------------------------
+
+// Sign that makes the direction e point "forward": third moment first, then the first atom off the plane.
+static double orientationSign(const Eigen::MatrixXd& P, const Eigen::VectorXd& m, const Eigen::Vector3d& e){
+    Eigen::VectorXd proj = P * e;
+    double third = 0.0, scale = 0.0;
+    for (int i = 0; i < proj.size(); i++){
+        third += m(i) * proj(i) * proj(i) * proj(i);
+        scale += m(i) * fabs(proj(i) * proj(i) * proj(i));
+    };
+    if (fabs(third) > 1e-10 * scale){
+        return third > 0 ? 1.0 : -1.0;
+    };
+    for (int i = 0; i < proj.size(); i++){
+        if (fabs(proj(i)) > 1e-8){
+            return proj(i) > 0 ? 1.0 : -1.0;
+        };
+    };
+    return 1.0;   // every atom on the plane: the sign does not move any atom
+}
+
+// Unit direction of the first atom's component perpendicular to `axis` (axis = 0: the atom itself).
+// Returns false if no atom has such a component.
+static bool firstAtomDirection(const Eigen::MatrixXd& P, const Eigen::Vector3d& axis, Eigen::Vector3d& out){
+    for (int i = 0; i < P.rows(); i++){
+        Eigen::Vector3d r = P.row(i).transpose();
+        Eigen::Vector3d perp = r - r.dot(axis) * axis;
+        if (perp.norm() > 1e-8){
+            out = perp.normalized();
+            return true;
+        };
+    };
+    return false;
+}
+
+// Any unit vector perpendicular to `axis` (used only when every atom lies on that axis).
+static Eigen::Vector3d anyPerpendicular(const Eigen::Vector3d& axis){
+    Eigen::Vector3d trial = fabs(axis(0)) < 0.9 ? Eigen::Vector3d(1, 0, 0) : Eigen::Vector3d(0, 1, 0);
+    return (trial - trial.dot(axis) * axis).normalized();
+}
+
+vector<vector<double>> Molecule::standardOrientation(){
+    int n = (int) this->molecule.size();
+    if (n == 0){
+        throw invalid_argument("standardOrientation: the molecule has no atoms.");
+    };
+
+    // Coordinates relative to the centre of mass.
+    Eigen::VectorXd m(n);
+    Eigen::MatrixXd P(n, 3);
+    for (int i = 0; i < n; i++){
+        m(i) = this->molecule[i]->getAtomicMass();
+        P.row(i) << this->molecule[i]->getX(), this->molecule[i]->getY(), this->molecule[i]->getZ();
+    };
+    Eigen::Vector3d centre = (P.transpose() * m) / m.sum();
+    P.rowwise() -= centre.transpose();
+
+    // Inertia tensor and its principal axes (eigenvalues ascending: I0 <= I1 <= I2).
+    Eigen::Matrix3d I = Eigen::Matrix3d::Zero();
+    for (int i = 0; i < n; i++){
+        Eigen::Vector3d r = P.row(i).transpose();
+        I += m(i) * (r.squaredNorm() * Eigen::Matrix3d::Identity() - r * r.transpose());
+    };
+    Eigen::SelfAdjointEigenSolver<Eigen::Matrix3d> solver(I);
+    Eigen::Vector3d moment = solver.eigenvalues();
+    Eigen::Matrix3d axes = solver.eigenvectors();   // column k belongs to moment(k)
+    double tol = 1e-8 * max(moment(2), 1e-12);
+    bool equal01 = fabs(moment(1) - moment(0)) <= tol;
+    bool equal12 = fabs(moment(2) - moment(1)) <= tol;
+
+    Eigen::Vector3d z, y;
+    if (equal01 && equal12){
+        // spherical top (or a single atom): first atom off the centre fixes z, the next fixes y
+        if (!firstAtomDirection(P, Eigen::Vector3d::Zero(), z)){
+            z = Eigen::Vector3d(0, 0, 1);
+        };
+        if (!firstAtomDirection(P, z, y)){
+            y = anyPerpendicular(z);
+        };
+    } else if (equal12){
+        // prolate top / linear molecule: unique smallest moment -> z; first atom off the z axis fixes y
+        z = axes.col(0);
+        z *= orientationSign(P, m, z);
+        if (!firstAtomDirection(P, z, y)){
+            y = anyPerpendicular(z);   // all atoms on z: rotation about z moves no atom
+        };
+    } else if (equal01){
+        // oblate top (benzene, NH3): z and y lie in the plane of the two equal moments;
+        // the first atom's projection into that plane fixes z, y is perpendicular to it in the plane
+        Eigen::Vector3d unique = axes.col(2);
+        if (!firstAtomDirection(P, unique, z)){
+            z = axes.col(0);
+        };
+        y = unique.cross(z);
+        y *= orientationSign(P, m, y);
+    } else {
+        // asymmetric top: all three axes fixed by the inertia tensor
+        z = axes.col(0);
+        z *= orientationSign(P, m, z);
+        y = axes.col(1);
+        y *= orientationSign(P, m, y);
+    };
+    Eigen::Vector3d x = y.cross(z);   // right-handed: x cross y = z
+
+    // R has the new axes as rows: new = R * (old - centre).
+    Eigen::Matrix3d R;
+    R.row(0) = x.transpose();
+    R.row(1) = y.transpose();
+    R.row(2) = z.transpose();
+
+    for (int i = 0; i < n; i++){
+        Eigen::Vector3d r = R * P.row(i).transpose();
+        this->molecule[i]->setNewPos(r(0), r(1), r(2));
+    };
+    for (size_t i = 0; i < this->chargePoint.size(); i++){
+        Eigen::Vector3d r(this->chargePoint[i].getX(), this->chargePoint[i].getY(), this->chargePoint[i].getZ());
+        r = R * (r - centre);
+        this->chargePoint[i].setNewPos(r(0), r(1), r(2));
+    };
+
+    vector<vector<double>> rotation(3, vector<double>(3));
+    for (int i = 0; i < 3; i++){
+        for (int j = 0; j < 3; j++){
+            rotation[i][j] = R(i, j);
+        };
+    };
+    return rotation;
+}
+
 // Unit vector of a Cartesian axis given by its letter.
 static Eigen::Vector3d axisUnitVector(char axis)
 {
@@ -853,7 +1016,7 @@ vector<vector<double>> Molecule::alignFrame(int atom1, int atom2, int atom3, cha
     {
         if (index < 0 || index >= size)
         {
-            throw invalid_argument("alignFrame: atom index " + to_string(index) + " is outside the molecule (0 to " + to_string(size - 1) + ").");
+            throw invalid_argument("alignFrame: atom index " + to_string(index) + " is outside the molecule (" + to_string(size) + " atoms).");
         }
     }
     if (atom1 == atom2 || atom1 == atom3 || atom2 == atom3)
@@ -1043,6 +1206,14 @@ void Molecule::reorderMolecule(vector <int> fixedAtoms)
 
 };
 
+void Molecule::checkAtomIndex(int index, const char* where) const{
+    int n = (int) this->molecule.size();
+    if (index < 0 || index >= n){
+        string range = (n == 0) ? "the molecule has no atoms" : "outside 0 to " + to_string(n - 1) + " (" + to_string(n) + " atoms)";
+        throw out_of_range(string(where) + ": atom index " + to_string(index) + " is " + range + ".");
+    };
+};
+
 void Molecule::clearTopology(){
     this->bonds.clear();
     this->angles.clear();
@@ -1218,14 +1389,8 @@ void Molecule::removeElement(string element){
 };
 
 Molecule Molecule::copy(){
-    Molecule temp = Molecule();
-    for (int i = 0; i < (int) this->molecule.size(); i++){
-        temp.addAtom(*this->molecule[i]);   // copy of each atom
-    };
-    for (int i = 0; i < (int) this->chargePoint.size(); i++){
-        temp.addChargePoints(this->chargePoint[i]);
-    };
-    return temp;
+    // Full copy (B-25): atoms as new objects, charge points, charge, multiplicity, VDWRatio, topology.
+    return Molecule(*this);
 };
 
 double Molecule::getMolecularMass(){

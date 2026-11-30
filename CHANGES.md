@@ -101,3 +101,40 @@ Entries are added in order and older entries are not rewritten; follow-ups updat
 - getMassCenter truncates to 6 decimals.
 - Bindings without default arguments: getMolecule, SupraMolecule.moveMassCenter, moveTail.
 - Minor review items listed in section 5b of perf_audit/CHANGES_PERFORMANCE.md.
+
+## 2026-11-30 — Performance and memory audit, round 2 (backlog items, one by one)
+
+**Objective:** Implement the approved audit backlog items, one topic at a time (proposal, code plan, approval, test-first implementation). Full detail: perf_audit/CHANGES_PERFORMANCE.md, section 9.
+
+**Scope:** src/chemicalUnits (PeriodicTable, Molecule); src/myMath (Geometry, Vectors, Matrix); src/outputProcess/G16Process.cpp; src/main.cpp; new tests test_g16_robust, test_g16_reader, test_rmsd, test_align, test_standard_orientation and test_messages (plus MK_footer.log, MK_popnone.log). SupraMolecule deliberately untouched (user will redesign it).
+
+**Changes:**
+- B-32: strict symbol trimming (no guessing past typos).
+- B-26: full-precision mass centre.
+- B-38: G16 reader crash fixed. A cluster job-script footer was read as a fake link; all 48 cluster logs segfaulted, also in lab.
+- B-28: fewer per-line searches in the G16 reader (~24% faster, identical output on 57 logs).
+- B-25: full copy().
+- B-34/B-35: clear errors instead of NaN, and no reads past short lists.
+- B-36: safe iteration.
+- B-33: spherical values rounded to 1e-10.
+- B-24: RMSD is unweighted Kabsch, with no side effects.
+- B-27: getMolecule default argument.
+- B-40a: alignMolecule uses centred PCA and moves charge points.
+- B-40b: new standardOrientation() (mass-based; z longest, y middle, x shortest).
+- B-29: readable index errors.
+
+**Validation:**
+- 235 tests pass.
+- 0 sanitizer errors in the full suite.
+- G16 reader output identical on 57 logs (48 real cluster logs and test logs).
+- RMSD equals numpy Kabsch to 2e-15 over 300 random cases.
+- standardOrientation gives identical coordinates for 50 random orientations of 7 molecule types.
+
+**Status:** Done, not committed.
+
+**Open issues:**
+- B-30: closed, no change.
+- B-31 (move constructor) and B-41 (possible 0/0 in getRotationMatrix) remain in the backlog.
+- SupraMolecule items (B-23, part of B-27) wait for the redesign.
+- B-39: targeted G16 reader to be designed together with B-14 to B-20.
+- B-37: program-specific atom-label conventions.

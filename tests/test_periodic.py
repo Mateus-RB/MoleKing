@@ -65,3 +65,24 @@ def test_removeElement_ignores_case(given):
     mol.addAtom("H", 1.3, 0.0, 0.0)
     mol.removeElement(given)
     assert [a.getAtomicSymbol() for a in mol] == ["H"]
+
+
+# --- B-32: trimming only harmless characters; never guess past a typo -----------------------
+
+@pytest.mark.parametrize(("given", "symbol"), [("Cl\n", "Cl"), ("Cl\r\n", "Cl"), ("Br ", "Br"), (" Cl", "Cl"), ("O\t", "O")])
+def test_line_endings_and_spaces_are_trimmed(given, symbol):
+    assert Atom(given, 0.0, 0.0, 0.0).getAtomicSymbol() == symbol
+
+
+@pytest.mark.parametrize("given", ["MnÓ", "C1", "Cl-", "C l"])
+def test_invalid_characters_raise(given):
+    with pytest.raises(ValueError, match="Invalid character"):
+        Atom(given, 0.0, 0.0, 0.0)
+
+
+@pytest.mark.parametrize(("given", "shown"), [("\ti", r"\ti"), ("\nb", r"\nb"), ("\fe", r"\fe"), ("\\cl", r"\cl")])
+def test_python_escape_typos_raise_and_show_what_was_typed(given, shown):
+    """'\\ti' (meant Ti) must not become iodine: leading control characters are never trimmed."""
+    with pytest.raises(ValueError) as error:
+        Atom(given, 0.0, 0.0, 0.0)
+    assert shown in str(error.value)

@@ -94,3 +94,39 @@ def test_supramolecule_removeElement_out_of_range():
 
 def test_supramolecule_removeMolecule_out_of_range():
     assert run_isolated(SUPRA + "s.removeMolecule(5)") == "IndexError"
+
+
+# --- B-34: molecules without atoms -------------------------------------------------------------
+
+def test_mass_centre_without_atoms_raises():
+    assert run_isolated("m = mk.Molecule(); m.addChargePoints(1.0, 1.0, 1.0, 0.5); m.getMassCenter()") == "ValueError"
+
+
+def test_moveMassCenter_without_atoms_raises():
+    assert run_isolated("m = mk.Molecule(); m.addChargePoints(1.0, 1.0, 1.0, 0.5); m.moveMassCenter(0.0, 0.0, 0.0)") == "ValueError"
+
+
+def test_bondFixer_message_on_empty_molecule():
+    child = subprocess.run([sys.executable, "-c", PRELUDE +
+                            "try:\n    mk.Molecule().toGJF('/dev/null', zmatrix=True, bondFixer=[0, 1])\n"
+                            "except ValueError as e:\n    print(e)"], capture_output=True, text=True)
+    assert "0 atoms" in child.stdout
+    assert "18446744073709551615" not in child.stdout
+
+
+# --- B-35: coordinate lists must have exactly 3 numbers --------------------------------------
+
+def test_vector_with_short_point_raises():
+    assert run_isolated("mk.Vector3D([1.0])") == "ValueError"
+
+
+def test_vector_with_short_second_point_raises():
+    assert run_isolated("mk.Vector3D([1.0, 2.0, 3.0], [0.0])") == "ValueError"
+
+
+def test_point_setCoords_with_short_list_raises():
+    assert run_isolated("mk.Point(1.0, 2.0, 3.0).setCoords([1.0])") == "ValueError"
+
+
+def test_vector_with_long_list_raises():
+    assert run_isolated("mk.Vector3D([1.0, 2.0, 3.0, 4.0])") == "ValueError"

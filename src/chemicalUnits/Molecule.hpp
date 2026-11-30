@@ -65,6 +65,8 @@ private:
     // Forget bonds/angles/dihedrals; called whenever atoms are added, removed or reordered,
     // so getIRC*() recomputes them instead of returning a stale list.
     void clearTopology();
+    // B-29: throws out_of_range (IndexError) "<where>: atom index i is outside 0 to n-1 (n atoms)."
+    void checkAtomIndex(int index, const char* where) const;
     string zmatrix = "";
     void reorderMolecule(vector<int> fixedAtoms);
     // Body of toGJF; called on a copy so the caller's molecule is never modified.
@@ -134,6 +136,10 @@ public:
     double RMSD(Molecule MOL2);
     void alignMolecule(char axis = 'x');
     void alignBond(int atom1, int atom2, char axis = 'x');
+    // Reference-free Cartesian coordinates (B-40b): centre of mass at the origin, principal axes of
+    // inertia with the longest extent on z, the middle on y, the shortest on x; returns the rotation R
+    // (new = R * (old - centre of mass)).
+    vector<vector<double>> standardOrientation();
     vector<vector<double>> alignFrame(int atom1, int atom2, int atom3, char axis = 'z', string plane = "xz");
     Eigen::Matrix3d getRotationMatrix(Eigen::Vector3d principalAxis, char mkAxis);
 

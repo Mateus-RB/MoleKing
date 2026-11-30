@@ -135,6 +135,20 @@ void G16LOGfile::detectLink()
         linkStorageSTD = "";
     };    
 
+    // Every Gaussian job step starts by running l1.exe: " Initial command:" + " Entering Link 1 = .../l1.exe"
+    // for a new job or --Link1-- step, " (Enter .../l1.exe)" + " Link1:  Proceeding to internal job step"
+    // for compound jobs such as Opt Freq. Text after the last "Normal termination" with none of these
+    // is not a step (e.g. a cluster job script appending "real/user/sys" timings): drop it instead of
+    // treating it as an extra link.
+    const string& tail = this->linkStorage.back();
+    if (this->linkStorage.size() > 1
+        && tail.find(" Initial command:") == string::npos
+        && tail.find("l1.exe") == string::npos
+        && tail.find(" Link1:") == string::npos)
+    {
+        this->linkStorage.pop_back();
+    };
+
     // If ntFound is false, throw an error
     if (!ntFound)
     {
@@ -149,27 +163,30 @@ void G16LOGfile::readLOGFile()
 {
     while (getline(this->logfile, line))
     {   
-        // Check if the line contains certain keywords
+        // An empty line contains none of the patterns below (B-28: skip it without searching).
+        if (line.empty())
+        {
+            continue;
+        };
+
+        // Check if the line contains certain keywords.
+        // B-28: only searches whose result is used; "Standard orientation:" and " Alpha virt. eigenvalues --"
+        // are searched further down (on the line as it is there, after the inner reading loops).
         scf = line.find("SCF Done:");
-        stdT = line.find("Standard orientation:");
         scfC = line.find("Convergence criterion not met");
         basis = line.find("Standard basis:");
         aHomoFinder = line.find(" Alpha  occ. eigenvalues --");
-        aLumoFinder = line.find(" Alpha virt. eigenvalues --");
         bHomoFinder = line.find(" Beta  occ. eigenvalues --");
         bLumoFinder = line.find(" Beta virt. eigenvalues --");
         dipoleFinder = line.find(" Tot=");
-        cpFinder = line.find("Point Charges:");
-        tdFinder = line.find("Excited State ");
-        polarFinder = line.find(" Dipole moment:");
+        cpFinder = cpAsw ? line.find("Point Charges:") : string::npos;     // only used when cpAsw
+        tdFinder = tdAsw ? line.find("Excited State ") : string::npos;     // only used when tdAsw
         chargeMultiFinder = line.find(" Charge =");
         normalT = line.find(" Normal termination of Gaussian");    
-        routeFinder1 = line.find(" #");
-        routeFinder2 = line.find(" #p");
-        routeFinder3 = line.find(" #P");
+        routeFinder1 = line.find(" #");   // also covers " #p" and " #P" (both contain " #")
         
         // method that will look for the route section, and compare with the existentsMethods vector to extract the method used in the calculation, dont matter if its lowercase, uppercase or mixed. The rout section is specified by a blank space followed by a # symbol, or a blank space followed by a #p symbol.
-        if (routeFinder1 != string::npos || routeFinder2 != string::npos || routeFinder3 != string::npos)
+        if (routeFinder1 != string::npos)
         {
             // case-insensitive search for method names
             string lowerLine = line;
@@ -222,11 +239,6 @@ void G16LOGfile::readLOGFile()
             };
         };
 
-        //If the line contains "Standard orientation:", set stdFound to true
-        if (stdT != string::npos)
-        {
-            stdFound = true;
-        };
         // If the line contains "Convergence criterion not met.", set scfConvergence to false
         if (scfC != string::npos)
         {
@@ -344,6 +356,7 @@ void G16LOGfile::readLOGFile()
         // If the line contains "Standard orientation:", extract the molecule's geometry in Standard Orientation
         if (line.find("Standard orientation:") != string::npos)
         {
+            stdFound = true;   // B-28: set here instead of by a second search at the top of the loop
             while (getline(this->logfile, line))
             {
                 if (line.find("Distance matrix (angstroms):") != string::npos || line.find(" Rotational constants (GHZ): ") != string::npos || line.find(" Standard basis:") != string::npos)
@@ -522,6 +535,11 @@ void G16LOGfile::readLOGFile()
         this->moleculeSTR = "";
         this->moleculeSTR = stdStorage[stdStorage.size() - 1];
     }
+    // No geometry at all in this link: clear error instead of reading an empty list.
+    else if (iptStorage.empty())
+    {
+        throw runtime_error("ERROR in G16LOGfile: no molecular geometry (Input or Standard orientation) found in link " + to_string(this->link) + " of " + this->str_filePath + ".");
+    }
     // If stdFound is false, set the molecule string to the last geometry in iptStorage
     else
     {
@@ -591,6 +609,7 @@ void G16LOGfile::setHOMO()
 {
     vector<string> temp;
     string aHomoAuxiliary;
+    if (this->aHomoStorage.empty()) return;   // no orbital energies in this link (Pop=None, incomplete job)
     aHomoAuxiliary = this->aHomoStorage[this->aHomoStorage.size() - 1];
     stringstream ss(aHomoAuxiliary);
 
@@ -646,6 +665,7 @@ void G16LOGfile::setLUMO()
 {   
     vector<string> temp;
     string aLumoAuxiliary;
+    if (this->aLumoStorage.empty()) return;   // no orbital energies in this link (Pop=None, incomplete job)
     aLumoAuxiliary = this->aLumoStorage[this->aLumoStorage.size() - 1];
     stringstream ss(aLumoAuxiliary);
 
@@ -816,7 +836,11 @@ Molecule G16LOGfile::getMolecule()
 
 // Function to user get the orbitals
 map<string, vector<string>> G16LOGfile::getOrbitals() 
-{   
+{
+    if (this->Occupied.empty())
+    {
+        throw runtime_error("ERROR in G16LOGfile::getOrbitals(): no orbital energies in this link (job without population output, or incomplete job).");
+    }   
     if (this->bOccupied.size() > 0 && this->bUnoccupied.size() > 0)
     {   
         //throw an warning
@@ -831,7 +855,11 @@ map<string, vector<string>> G16LOGfile::getOrbitals()
 
 // Function to user get the HOMO value;
 vector<double> G16LOGfile::getHOMO(int index) 
-{   
+{
+    if (this->Occupied.empty())
+    {
+        throw runtime_error("ERROR in G16LOGfile::getHOMO(): no orbital energies in this link (job without population output, or incomplete job).");
+    }   
     if (index > 0)
     {
         // If the index is positive, throw an exception
@@ -882,6 +910,10 @@ vector<double> G16LOGfile::getHOMO(int index)
 // Function to user get the LUMO value;
 vector<double> G16LOGfile::getLUMO(int index)
 {
+    if (this->Unoccupied.empty())
+    {
+        throw runtime_error("ERROR in G16LOGfile::getLUMO(): no orbital energies in this link (job without population output, or incomplete job).");
+    }
     if (index < 0)
     {
         // If the index is negative, throw an exception

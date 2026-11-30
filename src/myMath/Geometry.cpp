@@ -17,6 +17,12 @@
 
 // Point class //
 
+// B-33: spherical values handed to the user are rounded to 1e-10 (round half away from zero), so a
+// point given as (2, 30, 45) in spherical coordinates is returned as (2, 30, 45), not 29.999999999999993.
+static double round10(double v){
+    return std::round(v * 1e10) / 1e10;
+}
+
 Point::Point(){};   // x = y = z = 0 (default member values)
 
 Point::Point(double coord1, double coord2, double coord3, char typeCoord){
@@ -44,6 +50,10 @@ bool Point::operator==(Point point2){
 };
 
 void Point::setCoords(vector <double> newValues, char typeCoord = 'c' /* 'c' for cartesian coordinates, 's' for spherical*/){
+    if (newValues.size() != 3){
+        // B-35: a shorter list made the code read memory past its end.
+        throw invalid_argument("Point.setCoords: 3 coordinates expected, got " + to_string(newValues.size()) + ".");
+    };
     this->setPoint(newValues[0], newValues[1], newValues[2], typeCoord);
 };
 
@@ -56,7 +66,8 @@ void Point::setCoord(char coordName, double newValue){
         this->z = newValue;
     } else if (coordName == 'r' || coordName == 't' || coordName == 'p'){
         // Change one spherical component: current (r, theta, phi), replace one, convert back.
-        vector<double> s = this->getCoords('s');
+        // unrounded values here: rounding is only for values returned to the user
+        vector<double> s = SphericalCoords(this->x, this->y, this->z, 'c').toSpherical();
         int k = (coordName == 'r') ? 0 : (coordName == 't') ? 1 : 2;
         s[k] = newValue;
         this->setPoint(s[0], s[1], s[2], 's');
@@ -70,7 +81,8 @@ vector<double> Point::getCoords(char typeCoord = 'c'){
     if (typeCoord == 'c'){
         return vector <double> {this->x, this->y, this->z};
     } else {
-        return SphericalCoords(this->x, this->y, this->z, 'c').toSpherical();
+        vector<double> s = SphericalCoords(this->x, this->y, this->z, 'c').toSpherical();
+        return vector<double> {round10(s[0]), round10(s[1]), round10(s[2])};
     };
 };
 

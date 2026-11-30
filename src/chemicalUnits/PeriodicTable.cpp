@@ -540,17 +540,63 @@ const PeriodicTable& PeriodicTable::shared(){
     return table;
 };
 
+// --- Element symbols: what is accepted, and what is never guessed --------------------------
+// Removed: plain spaces at the start, and line endings at the end (space, \t, \r, \n), as left by
+// reading files ("Cl\n" -> "Cl"). Nothing else is trimmed: a leading \t, \n, \b, \f or \v usually is
+// a Python escape typo ("\ti" meant Ti, would become "i" = iodine), so it must raise instead.
+// After trimming only ASCII letters are allowed; the letter case is then normalised ("BR" -> "Br").
+
+static bool isLeadingTrim(unsigned char c){ return c == ' '; }
+static bool isTrailingTrim(unsigned char c){ return c == ' ' || c == '\t' || c == '\r' || c == '\n'; }
+static bool isAsciiLetter(unsigned char c){ return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z'); }
+
+// The symbol as typed, with invisible characters written out ("\ti" -> "\ti", not a tab), for messages.
+static string visible(const string& symbol){
+    string out;
+    for (unsigned char c : symbol){
+        if (c == '\n') out += "\\n";
+        else if (c == '\t') out += "\\t";
+        else if (c == '\r') out += "\\r";
+        else if (c == '\b') out += "\\b";
+        else if (c == '\f') out += "\\f";
+        else if (c == '\v') out += "\\v";
+        else if (c < 32 || c == 127){
+            const char* hex = "0123456789abcdef";
+            out += "\\x"; out += hex[c / 16]; out += hex[c % 16];
+        }
+        else out += static_cast<char>(c);
+    };
+    return out;
+};
+
+static string trimSymbol(const string& symbol){
+    size_t first = 0, last = symbol.size();
+    while (first < last && isLeadingTrim(symbol[first])) first++;
+    while (last > first && isTrailingTrim(symbol[last - 1])) last--;
+    return symbol.substr(first, last - first);
+};
+
 string PeriodicTable::normalizeSymbol(const string& symbol){
-    string result = symbol;
+    string result = trimSymbol(symbol);
+    // Anything but ASCII letters is a typo: report it with the input as typed, never guess.
+    for (unsigned char c : result){
+        if (!isAsciiLetter(c)){
+            throw invalid_argument("Invalid character in element symbol '" + visible(symbol) + "'.");
+        };
+    };
+    // Letter case: first upper, rest lower (only ASCII letters reach this point).
     for (size_t i = 0; i < result.size(); i++){
-        result[i] = (i == 0) ? toupper(result[i]) : tolower(result[i]);
+        unsigned char c = static_cast<unsigned char>(result[i]);
+        result[i] = static_cast<char>((i == 0) ? toupper(c) : tolower(c));
     };
     return result;
 };
 
 string PeriodicTable::canonicalSymbol(const string& symbol) const{
-    if (this->symbolMap.find(symbol) != this->symbolMap.end()){
-        return symbol;
+    // Exact table keys first (after trimming), so "00" and "dice_ghost_label" keep working.
+    string trimmed = trimSymbol(symbol);
+    if (this->symbolMap.find(trimmed) != this->symbolMap.end()){
+        return trimmed;
     };
     return normalizeSymbol(symbol);
 };
@@ -561,7 +607,7 @@ string PeriodicTable::canonicalSymbol(const string& symbol) const{
 int PeriodicTable::getAtomicNumber(const string& symbol) const{
     auto it = this->symbolMap.find(this->canonicalSymbol(symbol));
     if (it == this->symbolMap.end()){
-        throw invalid_argument("Unknown element symbol '" + symbol + "'.");
+        throw invalid_argument("Unknown element symbol '" + visible(symbol) + "'.");
     };
     return it->second;
 };

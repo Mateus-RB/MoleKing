@@ -54,7 +54,7 @@ class TestMolecule():
         mol.addAtom('H', 0, 1, 0)
         mol.moveMassCenter(10, 10, 10)
         C = mol.getMassCenter()
-        assert C.getCoords('c') == [10.0, 10.0, 10.0]
+        assert C.getCoords('c') == pytest.approx([10.0, 10.0, 10.0], abs=1e-12)
     
     def test_VDW(self):
         mol = Molecule()
@@ -120,3 +120,47 @@ class TestMolecule():
                 fileName=str(tmp_path / f"invalid_{hf_percent}.gjf"),
                 modHF=hf_percent,
             )
+
+
+def _mass_centre(mol):
+    """Reference: sum(m_i r_i) / sum(m_i), computed in Python."""
+    total = sum(a.getAtomicMass() for a in mol)
+    return [sum(a.getAtomicMass() * a.getPos()[k] for a in mol) / total for k in range(3)]
+
+
+def _off_centre_water():
+    mol = Molecule()
+    for s, x, y, z in [("O", 0.1234567891, -0.2, 0.05), ("H", 1.0834567891, -0.2, 0.05), ("H", -0.1165432109, 0.73, 0.05)]:
+        mol.addAtom(s, x, y, z)
+    return mol
+
+
+def test_mass_centre_is_exact():
+    """B-26: no truncation to 6 decimals."""
+    mol = _off_centre_water()
+    assert mol.getMassCenter().getCoords("c") == pytest.approx(_mass_centre(mol), abs=1e-12)
+
+
+def test_moveMassCenter_reaches_the_target():
+    mol = _off_centre_water()
+    mol.moveMassCenter(0.0, 0.0, 0.0)
+    assert _mass_centre(mol) == pytest.approx([0.0, 0.0, 0.0], abs=1e-12)
+
+
+def test_copy_keeps_charge_multiplicity_and_ratio():
+    """B-25: copy() is a full copy."""
+    mol = _off_centre_water()
+    mol.setCharge(-1)
+    mol.setMultiplicity(2)
+    mol.setVDWRatio(1.1)
+    other = mol.copy()
+    assert (other.getCharge(), other.getMultiplicity(), other.getVDWRatio()) == (-1, 2, 1.1)
+    other[0].setX(9.0)
+    assert mol[0].getX() != 9.0   # still an independent copy
+
+
+def test_getMolecule_without_argument():
+    """B-27: default symbol=False (atomic numbers), as in C++."""
+    mol = _off_centre_water()
+    assert mol.getMolecule() == mol.getMolecule(False)
+    assert mol.getMolecule()[0][0] == "8"

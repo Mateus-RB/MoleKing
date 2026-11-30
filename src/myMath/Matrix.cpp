@@ -34,8 +34,17 @@ Matrix::Matrix(int i, int j){
     this->matrix = vector < vector < double > > (i, vector < double > (j));
 };
 
+// B-29: index errors name the function, the element and the valid range.
+static string matrixRange(long rows, long cols, long base){
+    return to_string(base) + ".." + to_string(rows - 1 + base) + " x " + to_string(base) + ".." + to_string(cols - 1 + base);
+}
+
 void Matrix::replace(int i, int j, double newValue){
-    this->matrix.at(i).at(j) = newValue;
+    long rows = this->matrix.size(), cols = rows ? this->matrix[0].size() : 0;
+    if (i < 0 || i >= rows || j < 0 || j >= cols){
+        throw out_of_range("Matrix.replace: element (" + to_string(i) + ", " + to_string(j) + ") is outside " + matrixRange(rows, cols, 0) + " (replace counts from 0).");
+    };
+    this->matrix[i][j] = newValue;
 };
 
 Matrix Matrix::sum(Matrix matrix_B){
@@ -140,7 +149,11 @@ vector < vector <double> >  Matrix::getCofactor(vector< vector <double> > mat, i
 };
 
 double Matrix::element(long i = 1, long j = 1){
-    return matrix.at(i-1).at(j-1);   // 1-based indices; .at(): IndexError when out of range
+    long rows = this->matrix.size(), cols = rows ? this->matrix[0].size() : 0;
+    if (i < 1 || i > rows || j < 1 || j > cols){
+        throw out_of_range("Matrix.elem: element (" + to_string(i) + ", " + to_string(j) + ") is outside " + matrixRange(rows, cols, 1) + " (elem counts from 1).");
+    };
+    return matrix[i-1][j-1];
 };
 
 void Matrix::print(){
@@ -153,7 +166,11 @@ void Matrix::print(){
 };
 
 vector <double> Matrix::getLine(int i){
-    return this->matrix.at(i);   // .at(): IndexError instead of reading past the end
+    long rows = this->matrix.size();
+    if (i < 0 || i >= rows){
+        throw out_of_range("Matrix: row " + to_string(i) + " is outside 0 to " + to_string(rows - 1) + " (" + to_string(rows) + " rows).");
+    };
+    return this->matrix[i];
 };
 
 string Matrix::toStr(){

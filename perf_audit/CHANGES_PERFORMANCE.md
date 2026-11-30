@@ -157,3 +157,25 @@ performance tests are too strict for a debug + sanitizer build), with 0 sanitize
 A separate reviewer (fresh context) checked the whole change set: verdict "ready with fixes". The critical
 finding (3.6) and three important ones (lowercase table key, `removeElement` case, `SupraMolecule`
 indices) and the stale topology cache were fixed test-first; minor items are listed in 5b.
+
+## 9. Round 2 (2026-11-30): backlog items worked one by one with your approval
+
+| Item | What changed | Why | Impact |
+|---|---|---|---|
+| B-32 | Element symbols: only leading spaces and trailing line endings are trimmed; any other non-letter raises `ValueError`; messages quote the input as typed | A Python escape typo (`'\ti'` meant Ti) must never become another element (it would have been iodine) | Safety; no speed change |
+| B-26 | `getMassCenter` returns full precision | It was cut to 6 decimals with `floor`, leaving `moveMassCenter` up to 1e-6 Å off target | Precision |
+| B-38 | G16 reader: text after the last termination is not a link unless it starts a Gaussian step; missing geometry/orbitals give `RuntimeError` | All 48 logs from the cluster (job-script footer) crashed Python with a segfault, also in `lab` | Logs readable; no crash |
+| B-28 | G16 reader: 20 → 13 searches per line, empty lines skipped | Unused, duplicate and option-disabled searches ran on every line | ~24 % faster parse; identical results on 57 logs |
+| B-25 | `copy()` is a full copy | Charge and multiplicity were dropped | Correctness |
+| B-34 | No atoms: `getMassCenter` raises instead of NaN; index messages "(N atoms)" | NaN silently moved charge points; message showed 18446744073709551615 | Correctness |
+| B-35 | `Vector3D` / `Point.setCoords` / `Quaternion` require 3 coordinates | Shorter lists made the code read memory past their end | Safety |
+| B-36 | Safe `Molecule.__iter__`; huge index → `IndexError` | `isinstance(mol, Iterable)` was False after the shared-atom change | Compatibility |
+| B-33 | `getCoords('s')` rounded to 1e-10 | Spherical input came back as 29.999999999999993 | Clean values |
+| B-24 | `RMSD`: unweighted Kabsch best fit, no reflections, no side effects | It moved the calling molecule and did no rotational fit (same molecule rotated 90° gave 1.07 Å) | Correct structural RMSD (matches numpy Kabsch to 2e-15) |
+| B-27 | `Molecule.getMolecule()` default `symbol=False` | Binding lacked the C++ default | Convenience |
+| B-40a | `alignMolecule(axis)`: centred PCA; charge points rotate | Its axis depended on the molecule's position | Correct alignment |
+| B-40b | New `standardOrientation()` (mass-based, z longest / y middle / x shortest) | No reference-free orientation existed (the PCA alignment left identical molecules 2.4 Å apart) | Any orientation → identical coordinates (1e-8) for 7 molecule types |
+| B-29 | Index errors name function, index, range and 0/1-based counting | `vector::_M_range_check` texts | Readability |
+
+Not changed: B-30 (closed, no change), B-31 and B-41 (backlog), SupraMolecule items (B-23, B-27 part) wait for its redesign; B-39 (targeted G16 reader) designed with B-14…20.
+Tests: 235 pass (`tests/`), 0 sanitizer errors in the full suite.

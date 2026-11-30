@@ -78,3 +78,37 @@ def test_addAtom_stores_a_copy():
     mol.addAtom(atom)
     atom.setX(9.0)
     assert mol[-1].getX() == 1.0
+
+
+# --- B-36: safe iteration protocol -------------------------------------------------------------
+
+def test_molecule_is_iterable():
+    import collections.abc
+    assert isinstance(water(), collections.abc.Iterable)
+
+
+def test_nested_loops():
+    mol = water()
+    pairs = [(a.getAtomicSymbol(), b.getAtomicSymbol()) for a in mol for b in mol]
+    assert len(pairs) == 9
+
+
+def test_adding_atoms_while_iterating_is_safe():
+    mol = water()
+    seen = 0
+    for atom in mol:
+        seen += 1
+        if seen <= 3:
+            mol.addAtom("H", 10.0 + seen, 0.0, 0.0)
+    assert seen == 6 and len(mol) == 6     # like a Python list: the loop also visits atoms added during it
+
+
+def test_huge_index_raises_index_error():
+    with pytest.raises(IndexError):
+        water()[2**40]
+
+
+def test_iterator_returns_itself():
+    it = iter(water())
+    assert iter(it) is it
+    assert next(it).getAtomicSymbol() == "O"

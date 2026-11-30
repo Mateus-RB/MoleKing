@@ -11,7 +11,7 @@ from MoleKing import Point, SphericalCoords, Vector3D
 def test_spherical_coordinates_on_demand():
     r = math.sqrt(14.0)
     expected = [r, math.degrees(math.acos(3.0 / r)), math.degrees(math.atan2(2.0, 1.0))]
-    assert Point(1.0, 2.0, 3.0).getCoords("s") == pytest.approx(expected, abs=1e-12)
+    assert Point(1.0, 2.0, 3.0).getCoords("s") == pytest.approx(expected, abs=1e-10)   # rounded to 1e-10 (B-33)
     assert SphericalCoords(1.0, 2.0, 3.0, "c").toSpherical() == pytest.approx(expected, abs=1e-12)
 
 
@@ -20,9 +20,10 @@ def test_spherical_round_trip_for_negative_y(xyz):
     """phi must keep the sign of y (old acos formula folded y<0 onto y>0)."""
     sph = Point(*xyz).getCoords("s")
     assert 180.0 < sph[2] < 360.0
-    assert SphericalCoords(*sph, "s").toCartesian() == pytest.approx(list(xyz), abs=1e-12)
+    # getCoords('s') is rounded to 1e-10 (B-33), so the round trip holds to ~1e-10
+    assert SphericalCoords(*sph, "s").toCartesian() == pytest.approx(list(xyz), abs=1e-9)
     p = Point(*sph, "s")
-    assert p.getCoords("c") == pytest.approx(list(xyz), abs=1e-12)
+    assert p.getCoords("c") == pytest.approx(list(xyz), abs=1e-9)
 
 
 def test_spherical_input_is_kept():
@@ -77,3 +78,22 @@ def test_setCoord_unknown_name_raises_instead_of_exiting():
     )
     child = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
     assert child.stdout.strip() == "ValueError"
+
+
+# --- B-33: spherical values returned rounded to 1e-10 ------------------------------------------
+
+def test_spherical_input_round_trips_cleanly():
+    assert Point(2.0, 30.0, 45.0, "s").getCoords("s") == [2.0, 30.0, 45.0]
+
+
+def test_spherical_values_are_rounded_to_1e10():
+    r, theta, phi = Point(1.0, 2.0, 3.0).getCoords("s")
+    for v in (r, theta, phi):
+        assert v == round(v, 10)
+
+
+def test_setCoord_radius_uses_unrounded_angles():
+    """Rounding is only for returned values: changing r must not move the direction by 1e-10."""
+    p = Point(1.0, 2.0, 3.0)
+    p.setCoord("r", 2.0 * math.sqrt(14.0))
+    assert p.getCoords("c") == pytest.approx([2.0, 4.0, 6.0], abs=1e-13)

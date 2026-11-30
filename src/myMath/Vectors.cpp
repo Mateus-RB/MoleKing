@@ -16,7 +16,16 @@
 
 // Vector3D class ///
 
+// B-35: a point needs exactly 3 coordinates; a shorter list made the code read memory past its end.
+static void checkThree(const vector<double>& point, const char* where){
+    if (point.size() != 3){
+        throw invalid_argument(string(where) + ": a point must have 3 coordinates (x, y, z), got " + to_string(point.size()) + ".");
+    };
+}
+
 Vector3D::Vector3D(vector<double> pointA, vector<double> pointB){
+    checkThree(pointA, "Vector3D");
+    checkThree(pointB, "Vector3D");
     this->x_a = pointA[0];
     this->x_b = pointB[0];
     this->s_i = this->x_a - this->x_b;
@@ -47,6 +56,8 @@ string Vector3D::toStr(){
 }
 
 void Vector3D::setVector(vector<double> pointA, vector<double> pointB){
+    checkThree(pointA, "Vector3D.setVector");
+    checkThree(pointB, "Vector3D.setVector");
     this->x_a = pointA[0];
     this->x_b = pointB[0];
     this->s_i = this->x_a - this->x_b;
@@ -169,6 +180,8 @@ Quaternion::Quaternion(double u, double s_i, double s_j, double s_k)
 
 Quaternion::Quaternion(double u, vector <double> vectorA, vector <double> vectorB = {0.0, 0.0, 0.0})
 {
+    checkThree(vectorA, "Quaternion");
+    checkThree(vectorB, "Quaternion");
     //Quaternion q = *this;
     this->u = u;
     this->s_i = vectorA[0] - vectorB[0];

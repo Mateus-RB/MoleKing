@@ -121,3 +121,37 @@ Deferred minor review findings:
 35. `Point.setCoords([1.0])` and `Vector3D([1.0], ...)` read past the end of the short list (pre-existing).
 36. Without `__iter__`, `isinstance(mol, collections.abc.Iterable)` is False and `mol[2**40]` raises
     `TypeError` instead of `IndexError`.
+
+## 8. Program-specific atom labels (added 2026-11-30)
+
+37. **Each program's input/output classes own that program's atom-label conventions**, instead of a
+    general rule in `Atom`/`PeriodicTable`. Known cases:
+    - Psi4: prints symbols in capitals (`BR`, `CL`); ghost atoms as `Gh(HE)` (input `@He`, `Gh(H)`).
+    - ORCA: point charges `Q` (input `Q 0.5 x y z`), dummy atoms `DA` printed as `XX`, ghosts `H :`
+      printed as plain `H`.
+    - G16/G09: ghost atoms `Bq` / `H-Bq` (listed with their real Z, atom type 1000), dummy atoms `X`
+      (left out of the orientation tables), fragment labels `O(Fragment=1)`, Z = 0 maps to table key `00`.
+    Today: `Atom` normalises letter case for everybody and the ORCA/Psi4 readers turn non-element labels
+    into placeholder atoms (Z = 0, mass 0, label kept). Goal: move these conventions into the readers and
+    the future writers (`G16InputFile`, `OrcaInputFile`, a Psi4 writer), so `Atom` can stay strict.
+
+## 9. G16 reader (added 2026-11-30)
+
+38. **Done 2026-11-30.** Segmentation fault on logs with text after the last "Normal termination"
+    (cluster job-script timings) or without a geometry / orbital block. Fixed in `detectLink` (a trailing
+    piece is a link only if it contains `Initial command:`, `l1.exe` or `Link1:`) and with clear
+    `RuntimeError`s for missing blocks.
+39. **Targeted reader (Option C of B-28).** Replace the line-by-line pattern loop with per-quantity
+    searches on the link text: `rfind` for last-occurrence values (SCF energy, final geometry, dipole,
+    last orbitals, termination), `find` for first-occurrence values (route, basis, charge/multiplicity),
+    a forward scan only for all-occurrence values (excited states, frequencies, NLO tables). Stores one
+    geometry instead of all. Design together with B-14…20; validate on the 55-log corpus.
+
+## 10. Performance round 2 follow-ups (added 2026-11-30)
+
+40. **Done 2026-11-30.** `alignMolecule(axis)` fixed (centred PCA, charge points rotate) and
+    `standardOrientation()` restored as a mass-based, reference-free orientation (z longest extent,
+    y middle, x shortest; third-moment / first-atom sign rules; lowest-numbered atoms fix symmetric molecules).
+41. `Molecule::getRotationMatrix` (used by `alignMolecule`) divides 0/0 when the principal axis is exactly
+    antiparallel to the target axis. Not reproduced in tests (the eigen-solver returned the other sign);
+    a robust form is `Eigen::Quaterniond::FromTwoVectors`.
